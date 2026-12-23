@@ -1,0 +1,9 @@
+# The trainer/dev scripts are consumed byte-for-byte (each randomizer embeds
+# them and hash-checks the deployed copy). Do NOT let git normalise line
+# endings or add/strip a BOM - checkout bytes must equal committed bytes on
+# every platform.
+#
+#   biorand_dev.lua     UTF-8 with BOM, CRLF
+#   biorand_trainer.lua UTF-8 no BOM,   LF
+#
+*.lua -text
