@@ -1079,6 +1079,7 @@ do
         playtime = function() return has_type("app.GameClock") end,
         camera_pan = function() return has_type("app.TPSCameraPositionCalc") end,
         bonus_unlocks = function() return has_type("app.EXShopManager") or has_type("app.BonusManager") end,
+        re8_unlock_all = function() return IS_RE8 and has_type("app.CPManager") end,
         challenges = function()
             return IS_RE9 or has_field("app.AchievementManager", "_ContextViewList")
                 or has_field("app.AchievementManager", "_SynergyList")
@@ -3151,6 +3152,308 @@ T.item_spawn_add = item_spawn_add
 T.itemdb_try_build = _itemdb_try_build
 T.toggle_perspective = toggle_perspective
 T.get_current_view_mode = get_current_view_mode
+end
+
+do
+local mgr, toast, get_scene = T.mgr, T.toast, T.get_scene
+
+local MERC_SSS_SCORE = 3000000
+
+local MERC_STAGES = {
+    { hash = 2795128765, floors = 3 }, { hash = 3841871310, floors = 4 }, { hash = 4137088851, floors = 2 },
+    { hash = 2603586502, floors = 5 }, { hash = 1366709057, floors = 3 }, { hash = 1011774909, floors = 4 },
+    { hash = 1963986137, floors = 2 }, { hash = 2749924090, floors = 5 },
+    { hash = 607658620, floors = 3 }, { hash = 3038060965, floors = 4 },
+    { hash = 3767146325, floors = 3 }, { hash = 2123825732, floors = 4 },
+}
+
+local MERC_REWARDS = {
+    1142369058, 3771854049, 275115196, 398025061, 57994675, 1573250370, 2539540332, 142699243,
+    3107099736, 2474119302, 4104459591, 3785733722, 3210159813, 2511338737, 2907107438, 1500196471,
+    1403425355, 413335372, 2877707590, 1869877810, 2600685674, 951800834, 2029133154, 2952242803,
+    3095002518, 733293881, 41951533, 712544074, 414472476, 936869834, 3452387600, 4044606621,
+    668018886, 1967711120, 1269307860, 3642996669, 3220787037, 3421871628, 1714415238,
+}
+
+local MERC_PLAYED = { "IsPlayedStagesPl1000", "IsPlayedStagesPl2000", "IsPlayedStagesPl4000", "IsPlayedStagesPl6000" }
+
+local TARGETS = {
+    ["app.CPManager.SystemSaveData.Unit"] = "cp_unit",
+    ["app.MercenariesSaveDataContainer"] = "merc_box",
+    ["app.GameRecordManager.SystemSaveData"] = "record",
+    ["app.MercenariesSaveDataContainer.StageGeneralData"] = "merc_general",
+    ["app.MercenariesSaveDataContainer.StageSeparatelyData"] = "merc_stages",
+    ["app.MercenariesSaveDataContainer.GEGeneralData"] = "merc_ge",
+}
+local ROOT_SINGLETONS = { "app.CPManager", "app.GameRecordManager", "app.SaveLoadManager", "app.SaveLoadFlowManager" }
+local ROOT_COMPONENTS = { "app.MercenariesSaveDataContainer" }
+local MAX_DEPTH, MAX_VISITS = 6, 20000
+
+local function type_name(obj)
+    local ok, td = pcall(obj.get_type_definition, obj)
+    if not ok or not td then return nil end
+    return td:get_full_name(), td
+end
+
+local function seq_count(obj)
+    local ok, n = pcall(obj.call, obj, "get_Count")
+    if ok and type(n) == "number" then return n, true end
+    ok, n = pcall(obj.get_size, obj)
+    if ok and type(n) == "number" then return n, false end
+    return nil
+end
+
+local function seq_get(obj, is_list, i)
+    local ok, v
+    if is_list then ok, v = pcall(obj.call, obj, "get_Item", i)
+    else ok, v = pcall(obj.get_element, obj, i) end
+    if ok then return v end
+    return nil
+end
+
+local function seq_set(obj, is_list, i, v)
+    if is_list then return (pcall(obj.call, obj, "set_Item", i, v)) end
+    return (pcall(obj.call, obj, "Set", i, v)) or (pcall(obj.call, obj, "SetValue", v, i))
+end
+
+local function collect(mercs)
+    local found, seen, visits = {}, {}, 0
+    for _, kind in pairs(TARGETS) do found[kind] = {} end
+
+    local walk
+    local function visit(obj, depth)
+        if obj == nil or type(obj) ~= "userdata" or depth > MAX_DEPTH or visits >= MAX_VISITS then return end
+        local ok, addr = pcall(obj.get_address, obj)
+        if not ok or not addr or seen[addr] then return end
+        seen[addr] = true
+        visits = visits + 1
+        local name, td = type_name(obj)
+        if not name then return end
+        local kind = TARGETS[name]
+        if kind then found[kind][#found[kind] + 1] = obj end
+        walk(obj, name, td, depth)
+    end
+
+    walk = function(obj, name, td, depth)
+        if name:find("System.Collections.Generic.Dictionary", 1, true) == 1 then
+            local entries = obj:get_field("_entries")
+            local n = entries and seq_count(entries) or 0
+            for i = 0, n - 1 do
+                local e = seq_get(entries, false, i)
+                local ok, v = pcall(function() return e:get_field("value") end)
+                if ok then visit(v, depth + 1) end
+            end
+            return
+        end
+        if name:sub(-2) == "[]" or name:find("System.Collections.Generic.List`1", 1, true) == 1 then
+            local n, is_list = seq_count(obj)
+            for i = 0, (n or 0) - 1 do visit(seq_get(obj, is_list, i), depth + 1) end
+            return
+        end
+        local t = td
+        while t do
+            local tn = t:get_full_name()
+            if tn:sub(1, 4) ~= "app." then break end
+            for _, f in ipairs(t:get_fields()) do
+                if not f:is_static() then
+                    local ft = f:get_type()
+                    local fname = ft and ft:get_full_name() or ""
+                    if ft and not ft:is_value_type() and fname:find("app.", 1, true) then
+                        local ok, v = pcall(f.get_data, f, obj)
+                        if ok then visit(v, depth + 1) end
+                    end
+                end
+            end
+            t = t:get_parent_type()
+        end
+    end
+
+    if not mercs then
+        for _, n in ipairs(ROOT_SINGLETONS) do visit(mgr(n), 0) end
+        return found, visits
+    end
+    local scene = get_scene()
+    for _, n in ipairs(ROOT_COMPONENTS) do
+        local rt = sdk.typeof(n)
+        local ok, comps = false, nil
+        if scene and rt then ok, comps = pcall(scene.call, scene, "findComponents(System.Type)", rt) end
+        local c = ok and comps and seq_count(comps) or 0
+        for i = 0, c - 1 do visit(seq_get(comps, true, i), 0) end
+    end
+    return found, visits
+end
+
+local function set_bool(obj, field, v)
+    return (pcall(obj.set_field, obj, field, v))
+end
+
+local function unlock_cp(found, report)
+    local dlc = mgr("app.DLCManager")
+    local blocked = {}
+    for _, u in ipairs(found.cp_unit) do
+        local deps = u:get_field("DependDLCs")
+        local n, is_list = 0, false
+        if deps then n, is_list = seq_count(deps) end
+        if (n or 0) > 0 and not u:get_field("IsNoDependDLC") then
+            for i = 0, n - 1 do
+                local h = seq_get(deps, is_list, i)
+                local ok, active = false, false
+                if dlc and type(h) == "number" then ok, active = pcall(dlc.call, dlc, "isActive", h) end
+                if not (ok and active == true) then blocked[u:get_field("Hash")] = true end
+            end
+        end
+    end
+    local owned, total = 0, 0
+    for _, w in ipairs(found.cp_unit) do
+        total = total + 1
+        set_bool(w, "IsUnlocked", true)
+        set_bool(w, "IsOpened", true)
+        if not blocked[w:get_field("Hash")] and set_bool(w, "Has", true) then owned = owned + 1 end
+    end
+    report.cp = string.format("shop %d/%d owned", owned, total)
+    return total > 0
+end
+
+local function unlock_vos(found, report)
+    local done = 0
+    for _, r in ipairs(found.record) do
+        local n = r:get_field("CountOfGameClears") or 0
+        if n >= 1 or pcall(r.set_field, r, "CountOfGameClears", 1) then done = done + 1 end
+    end
+    report.vos = done > 0 and "story clear set" or "record not found"
+    return done > 0
+end
+
+local STAGE_BY_HASH = {}
+for _, st in ipairs(MERC_STAGES) do STAGE_BY_HASH[st.hash] = st end
+
+local function max_stage(d, floors)
+    local s = d:get_field("HighScore") or 0
+    if s < MERC_SSS_SCORE then d:set_field("HighScore", MERC_SSS_SCORE) end
+    local f = d:get_field("HighFloorNum") or 0
+    if f < floors then d:set_field("HighFloorNum", floors) end
+end
+
+local function fill_stage_list(list)
+    local n, is_list = seq_count(list)
+    local count = 0
+    for i = 0, (n or 0) - 1 do
+        local d = seq_get(list, is_list, i)
+        local st = d and STAGE_BY_HASH[d:get_field("StageHash")]
+        if st then max_stage(d, st.floors); count = count + 1 end
+    end
+    return count
+end
+
+local function set_all(arr)
+    local n, is_list = 0, false
+    if arr then n, is_list = seq_count(arr) end
+    for i = 0, (n or 0) - 1 do seq_set(arr, is_list, i, true) end
+end
+
+local function unlock_mercs(found, report)
+    local stages, chars, opened, rewards = 0, 0, 0, 0
+    for _, s in ipairs(found.merc_stages) do
+        local count = 0
+        local datas = s:get_field("Datas")
+        if datas then count = count + fill_stage_list(datas) end
+        local ge = s:get_field("GEStageData")
+        if ge then count = count + fill_stage_list(ge) end
+        stages = math.max(stages, count)
+        if count > 0 then chars = chars + 1 end
+    end
+    for _, g in ipairs(found.merc_general) do
+        local avail = g:get_field("IsAvailableStages")
+        local n, is_list = 0, false
+        if avail then n, is_list = seq_count(avail) end
+        for i = 0, (n or 0) - 1 do
+            if seq_get(avail, is_list, i) == true or seq_set(avail, is_list, i, true) then opened = opened + 1 end
+        end
+        local got = g:get_field("RewardHashes")
+        local rn, r_list = 0, false
+        if got then rn, r_list = seq_count(got) end
+        local have = {}
+        for i = 0, (rn or 0) - 1 do
+            local h = seq_get(got, r_list, i)
+            if h then have[h] = true end
+        end
+        for _, h in ipairs(MERC_REWARDS) do
+            if have[h] or (r_list and pcall(got.call, got, "Add", h)) then rewards = rewards + 1; have[h] = true end
+        end
+    end
+    for _, g in ipairs(found.merc_ge) do
+        set_all(g:get_field("AvailableCharacter"))
+        for _, f in ipairs(MERC_PLAYED) do set_all(g:get_field(f)) end
+    end
+    local saved = 0
+    for _, b in ipairs(found.merc_box) do
+        if pcall(b.call, b, "requestSave") then saved = saved + 1 end
+    end
+    report.merc = string.format("%d stages SSS x %d characters, %d open, %d/%d rewards%s", stages, chars, opened,
+        rewards, #MERC_REWARDS, saved > 0 and ", saved" or ", not saved")
+    return stages > 0 or opened > 0
+end
+
+local function save_busy()
+    local slm = mgr("app.SaveLoadManager")
+    local ok, busy = false, false
+    if slm then ok, busy = pcall(slm.call, slm, "IsNowSaveLoad") end
+    return ok and busy == true
+end
+
+local function save_system()
+    local flow = mgr("app.SaveLoadFlowManager")
+    if not flow or save_busy() then return false end
+    return (pcall(flow.call, flow, "requestSaveSystemData", false))
+end
+
+local merc_pending, merc_seen = false, 0
+
+local function re8_unlock_all()
+    local found, visits = collect(false)
+    local report = {}
+    local ok_cp, ok_vos = false, false
+    local ok, err = pcall(function()
+        ok_cp = unlock_cp(found, report)
+        ok_vos = unlock_vos(found, report)
+    end)
+    merc_pending, merc_seen = true, 0
+    local saved = ok and save_system()
+    local summary = string.format("VoS: %s | CP %s | Mercs: applied while The Mercenaries is open | System save: %s",
+        report.vos or "?", report.cp or "?", saved and "written" or "not written")
+    log.info(string.format("[Trainer] Unlock everything (%d objects scanned): %s", visits, summary))
+    if not ok then
+        toast("Unlock failed: " .. tostring(err), 0xFFFF6666)
+    elseif ok_cp and ok_vos and saved then
+        toast("Unlocked: " .. summary, 0xFF44FF88)
+    else
+        toast("Partly unlocked: " .. summary, 0xFFFFAA44)
+    end
+end
+
+local function re8_unlock_tick()
+    if not merc_pending then return end
+    local scene, rt = get_scene(), sdk.typeof("app.MercenariesSaveDataContainer")
+    local ok, comps = false, nil
+    if scene and rt then ok, comps = pcall(scene.call, scene, "findComponents(System.Type)", rt) end
+    local n = ok and comps and seq_count(comps) or 0
+    if n == 0 or save_busy() then merc_seen = 0; return end
+    merc_seen = merc_seen + 1
+    if merc_seen < 2 then return end
+    merc_pending = false
+    local found = collect(true)
+    local report = {}
+    local done, err = pcall(unlock_mercs, found, report)
+    log.info("[Trainer] Unlock everything, Mercenaries: " .. tostring(done and report.merc or err))
+    if done then
+        toast("Mercenaries unlocked: " .. tostring(report.merc), 0xFF44FF88)
+    else
+        toast("Mercenaries unlock failed: " .. tostring(err), 0xFFFF6666)
+    end
+end
+
+T.re8_unlock_all = re8_unlock_all
+T.re8_unlock_tick = re8_unlock_tick
 end
 
 -- == NoClip ==
@@ -8587,6 +8890,20 @@ local function world_bonus()
     end
 end
 
+local function world_re8_unlock_all()
+    section("Unlock Everything", CLR.CAT)
+    imgui.push_style_color(21, 0xFF2E8B57)
+    if imgui.button("Unlock Everything##btn_re8_unlock_all") then
+        if T.re8_unlock_all then pcall(T.re8_unlock_all) else toast("Unlock module not loaded", 0xFFFF6666) end
+    end
+    imgui.pop_style_color(1)
+    if imgui.is_item_hovered() then
+        imgui.set_tooltip("Village of Shadows, every Extra Content Shop item (Special Weapons included)\n"
+            .. "and every Mercenaries stage at rank SSS. Use it on the title screen; the\n"
+            .. "Mercenaries part is applied and saved while The Mercenaries is open.")
+    end
+end
+
 local function world_challenges()
     section("Challenges", CLR.CAT)
     if T.get_challenges_info then
@@ -8648,6 +8965,7 @@ local function ui_world()
     if feature("playtime") then world_playtime() end
     if feature("camera_pan") then world_camera() end
     if feature("bonus_unlocks") then world_bonus() end
+    if feature("re8_unlock_all") then world_re8_unlock_all() end
     if feature("challenges") then world_challenges() end
 end
 
@@ -8699,6 +9017,7 @@ re.on_frame(function()
     R.tick = R.tick + 1
     local tick = R.tick
     if not R.hooks_ok and T.install_hooks then pcall(T.install_hooks) end
+    if T.re8_unlock_tick and tick % 30 == 0 then pcall(T.re8_unlock_tick) end
     if not T.update_game_active() then return end
 
     if tick % 60 == 1 then pcall(T.refresh_screen_size) end
