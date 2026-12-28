@@ -126,6 +126,7 @@ local C = {
     esp_range      = 30.0,
     motion_freeze  = false,
     game_speed_on  = false,
+    skip_cutscenes = false,
     game_speed     = 1.0,
     panel_x        = 30,
     panel_y        = 180,
@@ -153,6 +154,7 @@ local C = {
     hk_overlay     = 0x72,
     hk_freeze      = 0x73,
     hk_gamespeed   = 0x74,
+    hk_skip        = 0,
     hk_save        = 0x76,
     hk_load        = 0x77,
     hk_stealth     = 0x78,
@@ -1048,9 +1050,13 @@ do
         enemy_rank = function() return IS_RE9 or IS_RE7 end,
         one_hit_kill = function() return IS_RE7 or is_supported("scan_enemies") end,
         no_recoil = function()
+            if IS_RE7 then return has_method("app.WeaponGun", "get_recoilXAngle") end
             return has_type("app.CameraRecoilController") or has_type("app.CameraAimShakeController")
         end,
-        no_sway = function() return has_type("app.CameraSystem") end,
+        no_sway = function()
+            if IS_RE7 then return has_method("app.PlayerCamera", "updateCameraShakeValue") end
+            return has_type("app.CameraSystem")
+        end,
         damage_numbers = function() return IS_RE7 end,
         infinite_ammo = function() return IS_RE7 or is_supported("arsenal_tick") end,
         melee_durability = function() return IS_RE9 end,
@@ -1058,25 +1064,33 @@ do
         unlock_recipes = function()
             return has_type("app.GuiCraftRecipe") or has_method("app.ItemManager", "isSealCraftRecipe")
         end,
-        remote_storage = function() return IS_RE9 end,
+        remote_storage = function() return IS_RE9 or is_supported("toggle_remote_storage") end,
         freeze_enemies = function() return is_supported("each_freezable_enemy") end,
         enemy_speed = function()
             if IS_RE7 then return has_method("app.EnemyActionController", "get_latestAnimationSpeedRateForRank") end
             return has_method("app.CharacterManager", "get_EnemyContextList")
         end,
-        map_reveal = function() return has_method("app.structure.MapIconStatus", "get_IsDiscovered") end,
+        map_reveal = function()
+            if IS_RE7 then return has_method("app.MapManager", "set_MapFullOpen") end
+            return has_method("app.structure.MapIconStatus", "get_IsDiscovered")
+        end,
         highlight_items = function()
+            if IS_RE7 then return has_method("app.GameManager", "megusuriStart") end
             return has_type("app.InteractUtil") or has_type("app.InteractTriggerKeyInput")
                 or has_type("app.InteractTriggerInScreen")
         end,
-        film_grain = function() return has_type("app.RenderingManager") end,
-        difficulty = function() return IS_RE9 end,
+        film_grain = function()
+            if IS_RE7 then return has_type("app.FilmGrainController") end
+            return has_type("app.RenderingManager")
+        end,
+        difficulty = function() return IS_RE9 or is_supported("difficulty_rows") end,
         game_speed = function() return has_method("via.Application", "set_GlobalSpeed") end,
+        skip_cutscenes = function() return is_supported("cutscene_tick") end,
         clear_points = function()
             return IS_RE9 or has_field("app.AchievementManager", "_TotalClearPoint")
                 or has_type("app.RecordManager") or has_type("app.BonusManager") or has_type("app.GameDataManager")
         end,
-        playtime = function() return has_type("app.GameClock") end,
+        playtime = function() return has_type("app.GameClock") or is_supported("game_timers") end,
         camera_pan = function() return has_type("app.TPSCameraPositionCalc") end,
         bonus_unlocks = function() return has_type("app.EXShopManager") or has_type("app.BonusManager") end,
         re8_unlock_all = function() return IS_RE8 and has_type("app.CPManager") end,
@@ -1084,10 +1098,13 @@ do
             return IS_RE9 or has_field("app.AchievementManager", "_ContextViewList")
                 or has_field("app.AchievementManager", "_SynergyList")
         end,
-        unlimited_saves = function() return has_type("app.SaveServiceManagerBehaviorApp") end,
+        unlimited_saves = function()
+            if IS_RE7 then return has_method("app.SaveDataManager", "isHardModeSubTape") end
+            return has_type("app.SaveServiceManagerBehaviorApp")
+        end,
         save_slots = function() return is_supported("refresh_saves") end,
         save_to_slot = function() return is_supported("do_save") end,
-        area_name = function() return has_type("app.GuiSaveLoadModel") end,
+        area_name = function() return has_type("app.GuiSaveLoadModel") or is_supported("scan_area_name") end,
         object_editor = function() return reframework.get_object_explorer ~= nil end,
     }
 
@@ -1985,21 +2002,36 @@ pcall(function()
     if td then _gs_set = td:get_method("set_GlobalSpeed") end
 end)
 
+local function another_script_skips_a_cutscene()
+    if R.cutscene_fast_forward or not is_supported("cutscene_speed_deferred") then return false end
+    local ok, deferred = pcall(BACKEND.cutscene_speed_deferred)
+    return ok and deferred == true
+end
+
 local function game_speed_revert()
     if not _gs_set or not R.game_speed_applied then return end
+    if another_script_skips_a_cutscene() then return end
     R.game_speed_applied = false
+    if R.cutscene_fast_forward then R.cutscene_speed_before = 1.0; return end
     pcall(_gs_set.call, _gs_set, nil, 1.0)
 end
 
 local function game_speed_tick()
     if not _gs_set then return end
     if C.game_speed_on then
+        if another_script_skips_a_cutscene() then return end
         R.game_speed_applied = true
+        if R.cutscene_fast_forward then R.cutscene_speed_before = C.game_speed; return end
         pcall(_gs_set.call, _gs_set, nil, C.game_speed)
     else
         game_speed_revert()
     end
 end
+
+local function cutscene_release()
+    if is_supported("cutscene_release") then pcall(BACKEND.cutscene_release) end
+end
+T.cutscene_release = cutscene_release
 
 local ENEMY_SPEED_EXEMPT_MOTIONS = { "attack", "finish", "execution", "dead", "death", "damage", "grapple", "stun", "down" }
 
@@ -2369,6 +2401,7 @@ end
 -- == Speedrunner / Overlay helpers ==
 
 local function scan_area_name()
+    if is_supported("scan_area_name") then return BACKEND.scan_area_name() end
     pcall(function()
         local make_td = sdk.find_type_definition("app.GuiSaveLoadModel")
         if not make_td then return end
@@ -2405,6 +2438,7 @@ end
 -- == Remote Storage ==
 
 local function toggle_remote_storage()
+    if is_supported("toggle_remote_storage") then return BACKEND.toggle_remote_storage() end
     pcall(function()
         local gm = mgr("app.GuiManager")
         if not gm then toast("GuiManager not found", 0xFFFF6666); return end
@@ -2511,6 +2545,7 @@ local function hotkeys()
     if feature("enemy_scan") then toggle_by_hotkey("hk_overlay", "enemy_panel", nil, "Enemy Overlay") end
     if feature("freeze_enemies") then toggle_by_hotkey("hk_freeze", "motion_freeze", freeze_enemies, "Enemy Freeze") end
     if feature("game_speed") then toggle_by_hotkey("hk_gamespeed", "game_speed_on", game_speed_revert, "Game Speed") end
+    if feature("skip_cutscenes") then toggle_by_hotkey("hk_skip", "skip_cutscenes", cutscene_release, "Auto-Skip Cutscenes") end
     if feature("noclip") and key_pressed(C.hk_noclip) then
         if C.noclip then pcall(T.noclip_off) else pcall(T.noclip_on) end
     end
@@ -2539,6 +2574,7 @@ local function format_time(total_secs)
 end
 
 local function get_game_timers()
+    if is_supported("game_timers") then return BACKEND.game_timers() end
     local results = {}
     pcall(function()
         local gc = mgr("app.GameClock")
@@ -2569,6 +2605,11 @@ end
 
 local function apply_playtime()
     local total_secs = C.playtime_hours * 3600 + C.playtime_minutes * 60 + C.playtime_seconds
+    if is_supported("set_playtime") then
+        BACKEND.set_playtime(total_secs)
+        toast(string.format("Playtime set to %s", format_time(total_secs)), 0xFF44DDFF)
+        return
+    end
     local ticks = seconds_to_ticks(total_secs)
     local timers = get_game_timers()
     for _, t in ipairs(timers) do
@@ -2594,6 +2635,7 @@ end
 local function freeze_playtime_tick()
     if not C.playtime_freeze then return end
     local total_secs = C.playtime_hours * 3600 + C.playtime_minutes * 60 + C.playtime_seconds
+    if is_supported("set_playtime") then return BACKEND.set_playtime(total_secs) end
     local ticks = seconds_to_ticks(total_secs)
     pcall(function()
         local gc = mgr("app.GameClock")
@@ -2941,6 +2983,7 @@ local function _itemdb_try_build()
     if now - _itemdb.last_check < 2 then return false end
     _itemdb.last_check = now
     if IS_RE8 then return (pcall(_itemdb_build_re8)) end
+    if is_supported("itemdb_build") then return (pcall(BACKEND.itemdb_build, _itemdb)) end
     local ok = pcall(function()
         local ItemID_td = sdk.find_type_definition("app.ItemID")
         local ItemCat_td = sdk.find_type_definition("app.ItemCategory")
@@ -3050,6 +3093,7 @@ end
 
 local function item_spawn_add(item, count)
     if IS_RE8 then return pcall(item_spawn_add_re8, item, count) end
+    if is_supported("item_add") then return pcall(BACKEND.item_add, item, count) end
     pcall(function()
         local inv = _ie_getInv:call(nil)
         if not inv then toast("Inventory not found", 0xFFFF6666); return end
@@ -4849,6 +4893,299 @@ BACKEND_RE7.scan_chapter = function()
     return R.chapter_info
 end
 
+BACKEND_RE7.freeze_blocked = function()
+    local menus = sdk.get_managed_singleton("app.MenuManager")
+    return menus ~= nil and menus:call("isPlayingEvent") == true
+end
+
+BACKEND_RE7.scan_area_name = function()
+    local maps = sdk.get_managed_singleton("app.MapManager")
+    local name = maps and maps:call("getAreaName")
+    if name and name ~= "" then R.area_name = tostring(name) end
+end
+
+BACKEND_RE7.set_film_grain = function(enabled)
+    local scene = get_scene()
+    local rt = re7_rt("_grain_rt", "app.FilmGrainController")
+    if not scene or not rt then return end
+    local controllers = scene:call("findComponents(System.Type)", rt)
+    for i = 0, (controllers and controllers:call("get_Count") or 0) - 1 do
+        local grain = controllers:call("get_Item", i):get_field("FilmGrain")
+        if grain and grain:call("get_Enabled") ~= enabled then grain:call("set_Enabled", enabled) end
+    end
+end
+
+BACKEND_RE7.toggle_remote_storage = function()
+    local menus = sdk.get_managed_singleton("app.MenuManager")
+    if not menus then toast("MenuManager not found", 0xFFFF6666); return end
+    if menus:call("isOpenItemBoxMenu") then
+        if RE7.item_box_handle then RE7.item_box_handle:call("requestClose") end
+        RE7.item_box_handle = nil
+        return
+    end
+    if not menus:call("isCanOpenInventoryScreen") then
+        toast("The item box cannot open right now", 0xFFFF6666)
+        return
+    end
+    RE7.item_box_handle = menus:call("openItemBoxMenu", 0, 0.0)
+end
+
+BACKEND_RE7.difficulty_rows = function()
+    local td = sdk.find_type_definition("app.GameManager.Difficulty")
+    local rows = {}
+    for _, entry in ipairs({ { "Easy", "Easy" }, { "Normal", "Normal" }, { "Hard", "Madhouse" } }) do
+        local field = td and td:get_field(entry[1])
+        if field then rows[#rows + 1] = { key = entry[1], name = entry[2], value = field:get_data(nil) } end
+    end
+    return rows
+end
+
+BACKEND_RE7.difficulty_current = function()
+    local gm = sdk.get_managed_singleton("app.GameManager")
+    local value = gm and gm:get_field("GameDifficulty")
+    for _, row in ipairs(BACKEND_RE7.difficulty_rows()) do
+        if row.value == value then return row.key end
+    end
+    return nil
+end
+
+BACKEND_RE7.difficulty_set = function(row)
+    local gm = sdk.get_managed_singleton("app.GameManager")
+    if not gm then return false end
+    gm:call("set_gameDifficulty", row.value)
+    return gm:get_field("GameDifficulty") == row.value
+end
+
+BACKEND_RE7.game_timers = function()
+    local gm = sdk.get_managed_singleton("app.GameManager")
+    local seconds = gm and gm:get_field("ChapterPlayTime")
+    if not seconds then return {} end
+    return { { index = 0, name = "Play", elapsed_secs = seconds } }
+end
+
+BACKEND_RE7.set_playtime = function(seconds)
+    local gm = sdk.get_managed_singleton("app.GameManager")
+    if gm then gm:set_field("ChapterPlayTime", seconds + 0.0) end
+end
+
+BACKEND_RE7.world_tick = function()
+    local maps = sdk.get_managed_singleton("app.MapManager")
+    if maps then
+        if C.map_reveal then
+            if RE7.map_full_open_before == nil then
+                RE7.map_full_open_before = maps:call("get_MapFullOpen") == true
+            end
+            maps:call("set_MapFullOpen", true)
+        elseif RE7.map_full_open_before ~= nil then
+            maps:call("set_MapFullOpen", RE7.map_full_open_before)
+            RE7.map_full_open_before = nil
+        end
+    end
+    local gm = sdk.get_managed_singleton("app.GameManager")
+    if gm then
+        if C.highlight_items then
+            if not gm:get_field("IsMegusuriOn") then gm:call("megusuriStart", false, 60.0) end
+            RE7.highlight_applied = true
+        elseif RE7.highlight_applied then
+            gm:call("megusuriEnd")
+            RE7.highlight_applied = false
+        end
+    end
+end
+
+local RE7_FAST_FORWARD_SPEED = 32.0
+local RE7_FAST_FORWARD_MAX_DELTA = 16.0
+local RE7_EVENT_PLAYING = 6
+local RE7_MOVIE_PLAYING = 2
+local RE7_TITLE_MOVIE = 1
+
+local function re7_seed_skips_cutscenes()
+    local shared = rawget(_G, "BIORAND_CUTSCENE_SKIP")
+    return type(shared) == "table" and shared.owner == "seed"
+end
+
+local function re7_seed_is_skipping()
+    local shared = rawget(_G, "BIORAND_CUTSCENE_SKIP")
+    return type(shared) == "table" and shared.skipping == true
+end
+
+local function re7_application_methods()
+    if RE7.speed_get == nil then
+        local td = sdk.find_type_definition("via.Application")
+        RE7.speed_get = td and td:get_method("get_GlobalSpeed") or false
+        RE7.speed_set = td and td:get_method("set_GlobalSpeed") or false
+        RE7.max_delta_get = td and td:get_method("get_MaxDeltaTime") or false
+        RE7.max_delta_set = td and td:get_method("set_MaxDeltaTime") or false
+    end
+    return RE7.speed_get or nil, RE7.speed_set or nil, RE7.max_delta_get or nil, RE7.max_delta_set or nil
+end
+
+local function re7_event_is_running()
+    if RE7.event_manager_field == nil then
+        local td = sdk.find_type_definition("app.GameManager")
+        RE7.event_manager_field = td and td:get_field("_GameEventMan") or false
+    end
+    local events = RE7.event_manager_field and RE7.event_manager_field:get_data(nil)
+    local running = events and events:get_field("RunningEventControllers")
+    return running ~= nil and running:call("get_Count") > 0
+end
+
+local function re7_cutscene_motion(controller)
+    if not controller or controller:get_field("Process") ~= RE7_EVENT_PLAYING then return nil end
+    local motion = controller:get_field("Motion")
+    local layer = motion and motion:call("getLayer(System.UInt32)", 0)
+    if not layer or layer:call("get_Loop") then return nil end
+    return layer
+end
+
+local function re7_cutscene_is_skippable()
+    if not C.skip_cutscenes or re7_seed_skips_cutscenes() then return false end
+    if not re7_event_is_running() then return false end
+    local gm = sdk.get_managed_singleton("app.GameManager")
+    if not gm or gm:get_field("CurrentPause") ~= 0 then return false end
+    return re7_cutscene_motion(re7_component(re7_player(), "app.GameEventActionController")) ~= nil
+end
+
+local function re7_end_cutscene_motions()
+    local scene = get_scene()
+    local rt = re7_rt("_event_actor_rt", "app.GameEventActionController")
+    if not scene or not rt then return end
+    local controllers = scene:call("findComponents(System.Type)", rt)
+    for i = 0, (controllers and controllers:call("get_Count") or 0) - 1 do
+        local layer = re7_cutscene_motion(controllers:call("get_Item", i))
+        if layer then
+            local last_frame = layer:call("get_EndFrame")
+            if layer:call("get_Frame") < last_frame then layer:call("set_Frame", last_frame) end
+        end
+    end
+end
+
+local function re7_skip_movie(video)
+    if not video or not C.skip_cutscenes or re7_seed_skips_cutscenes() then return end
+    if not video:get_field("IsCutinCancel") or video:get_field("VideoType") == RE7_TITLE_MOVIE then return end
+    if video:get_field("IsMovieCancel") or video:call("getMovieState") ~= RE7_MOVIE_PLAYING then return end
+    video:set_field("IsMovieCancel", true)
+end
+
+local function re7_hook_movies()
+    if RE7.movie_hooked then return end
+    RE7.movie_hooked = true
+    local td = sdk.find_type_definition("app.VideoControl")
+    local update = td and td:get_method("update")
+    if not update then return end
+    sdk.hook(update, function(args)
+        pcall(function() re7_skip_movie(sdk.to_managed_object(args[2])) end)
+    end, function(retval) return retval end)
+end
+
+BACKEND_RE7.cutscene_speed_deferred = function()
+    return R.cutscene_fast_forward or re7_seed_is_skipping()
+end
+
+BACKEND_RE7.cutscene_release = function()
+    if not R.cutscene_fast_forward then return end
+    R.cutscene_fast_forward = false
+    local get, set, get_max_delta, set_max_delta = re7_application_methods()
+    if get and set and get:call(nil) == RE7_FAST_FORWARD_SPEED then
+        set:call(nil, R.cutscene_speed_before or 1.0)
+    end
+    if get_max_delta and set_max_delta and R.cutscene_max_delta_before
+        and get_max_delta:call(nil) == RE7_FAST_FORWARD_MAX_DELTA then
+        set_max_delta:call(nil, R.cutscene_max_delta_before)
+    end
+end
+
+BACKEND_RE7.cutscene_tick = function()
+    re7_hook_movies()
+    local get, set, get_max_delta, set_max_delta = re7_application_methods()
+    if not get or not set then return end
+    if not re7_cutscene_is_skippable() then
+        BACKEND_RE7.cutscene_release()
+        return
+    end
+    local speed = get:call(nil)
+    local max_delta = get_max_delta and get_max_delta:call(nil)
+    if not R.cutscene_fast_forward then
+        R.cutscene_speed_before = speed ~= RE7_FAST_FORWARD_SPEED and speed or 1.0
+        R.cutscene_max_delta_before = max_delta
+        R.cutscene_fast_forward = true
+    end
+    if set_max_delta and max_delta ~= RE7_FAST_FORWARD_MAX_DELTA then
+        set_max_delta:call(nil, RE7_FAST_FORWARD_MAX_DELTA)
+    end
+    if speed ~= RE7_FAST_FORWARD_SPEED then set:call(nil, RE7_FAST_FORWARD_SPEED) end
+    re7_end_cutscene_motions()
+end
+
+BACKEND_RE7.world_restore = function()
+    local maps = sdk.get_managed_singleton("app.MapManager")
+    if maps and RE7.map_full_open_before ~= nil then
+        maps:call("set_MapFullOpen", RE7.map_full_open_before)
+        RE7.map_full_open_before = nil
+    end
+    local gm = sdk.get_managed_singleton("app.GameManager")
+    if gm and RE7.highlight_applied then
+        gm:call("megusuriEnd")
+        RE7.highlight_applied = false
+    end
+end
+
+BACKEND_RE7.itemdb_build = function(db)
+    local manager = sdk.get_managed_singleton("app.ItemManager")
+    local settings = manager and manager:get_field("_ItemSettings")
+    if not settings then error("not ready") end
+    local message_td = sdk.find_type_definition("via.gui.message")
+    local get_message = message_td and message_td:get_method("get(System.Guid)")
+    local category_names = {}
+    local sort_td = sdk.find_type_definition("app.ItemSortCategory")
+    for _, field in ipairs(sort_td and sort_td:get_fields() or {}) do
+        if field:is_static() then category_names[field:get_data(nil)] = field:get_name() end
+    end
+    local items, categories, seen = {}, {}, {}
+    for s = 0, settings:call("get_Count") - 1 do
+        local list = settings:call("get_Item", s):get_field("_Settings")
+        for i = 0, (list and list:call("get_Count") or 0) - 1 do
+            local data = list:call("get_Item", i)
+            local id = data and data:get_field("ItemDataID")
+            local category = data and category_names[data:get_field("SortCategory")] or "Other"
+            if id and id ~= "" and not seen[id] and data:get_field("CanStoreItembox")
+                and category ~= "ItemDummy" and category ~= "Invalid" then
+                seen[id] = true
+                local name = id
+                if get_message then
+                    local found, text = pcall(get_message.call, get_message, nil, data:get_field("NameMsg"))
+                    local plain = found and text and tostring(text):gsub("<[^>]+>", "") or ""
+                    if plain ~= "" then name = plain end
+                end
+                items[#items + 1] = {
+                    id = id, name = name, caption = "", category = category,
+                    base_cap = math.max(1, data:get_field("MaxStackNum") or 1), id_text = id, can_add = true,
+                }
+                categories[category] = true
+            end
+        end
+    end
+    if #items == 0 then error("no items found") end
+    local names = {}
+    for category in pairs(categories) do names[#names + 1] = category end
+    table.sort(names)
+    table.insert(names, 1, "All")
+    db.items, db.categories, db.built = items, names, true
+    log.info(("[Trainer][RE7] Item catalog: %d items loaded"):format(#items))
+end
+
+BACKEND_RE7.item_add = function(item, count)
+    local inventory = re7_component(re7_player(), "app.Inventory")
+    local box = inventory and inventory:get_field("<ItemBoxData>k__BackingField")
+    if not box then toast("Item box not found", 0xFFFF6666); return end
+    local amount = count or item.base_cap
+    if box:call("addItem(System.String, System.Int32, app.WeaponGun.WeaponGunSaveData)", item.id, amount, nil) then
+        toast(("Added to the item box: %d x %s"):format(amount, item.name), 0xFF44FF88)
+    else
+        toast("The item box has no room for " .. item.name, 0xFFFF6666)
+    end
+end
+
 do
     local WATCH_SAVE_TICKS = 300
     local WATCH_LOAD_TICKS = 900
@@ -5270,7 +5607,17 @@ local function difficulty_overwrite_enabled()
     return C.difficulty_overwrite == true
 end
 
+local function difficulty_refresh()
+    if is_supported("difficulty_current") then _diff_state.current = BACKEND.difficulty_current() end
+end
+
 local function difficulty_scan()
+    if is_supported("difficulty_rows") then
+        _diff_state.rows = BACKEND.difficulty_rows()
+        difficulty_refresh()
+        _diff_state.scanned = true
+        return
+    end
     _diff_state.rows = {}
     pcall(function()
         local td = sdk.find_type_definition("app.GameDifficultyID")
@@ -5308,6 +5655,16 @@ local function difficulty_apply(row)
     if not row or not row.key then toast("Invalid difficulty", 0xFFFF6666); return end
     if not difficulty_overwrite_enabled() then
         toast("Tick 'Overwrite Difficulty' to force a change", 0xFFFFAA44)
+        return
+    end
+    if is_supported("difficulty_set") then
+        local called, applied = pcall(BACKEND.difficulty_set, row)
+        if called and applied then
+            _diff_state.current = row.key
+            toast("Difficulty: " .. row.name, 0xFF44DDFF)
+        else
+            toast("Difficulty change failed", 0xFFFF6666)
+        end
         return
     end
     local ok = false
@@ -5353,6 +5710,7 @@ pcall(difficulty_scan)
 
 T._diff_state = _diff_state
 T.difficulty_scan = difficulty_scan
+T.difficulty_refresh = difficulty_refresh
 T.difficulty_apply = difficulty_apply
 end
 
@@ -5892,6 +6250,43 @@ local function install_hooks()
                 return sdk.PreHookResult.CALL_ORIGINAL
             end, nil)
         end)
+
+        for _, getter in ipairs({ "get_recoilXAngle", "get_recoilYAngle" }) do
+            pcall(function()
+                local td = sdk.find_type_definition("app.WeaponGun")
+                local m = td and td:get_method(getter)
+                if not m then return end
+                sdk.hook(m, nil, function(retval)
+                    if C.no_recoil then return sdk.float_to_ptr(0.0) end
+                    return retval
+                end)
+            end)
+        end
+
+        for _, shake in ipairs({ "updateCameraShakeValue", "playExternalShakeCamera" }) do
+            pcall(function()
+                local td = sdk.find_type_definition("app.PlayerCamera")
+                local m = td and td:get_method(shake)
+                if not m then return end
+                sdk.hook(m, function()
+                    if C.no_sway then return sdk.PreHookResult.SKIP_ORIGINAL end
+                    return sdk.PreHookResult.CALL_ORIGINAL
+                end, nil)
+            end)
+        end
+
+        for _, tape in ipairs({ "isHardModeSubTape", "isHardModeAddTape" }) do
+            pcall(function()
+                local td = sdk.find_type_definition("app.SaveDataManager")
+                local m = td and td:get_method(tape)
+                if not m then return end
+                sdk.hook(m, function(args)
+                    if not C.unlimited_saves then return sdk.PreHookResult.CALL_ORIGINAL end
+                    sdk.to_managed_object(args[2]):set_field("IsTapeSub", false)
+                    return sdk.PreHookResult.SKIP_ORIGINAL
+                end, nil)
+            end)
+        end
     end
 
     if IS_RE8 then
@@ -6599,6 +6994,7 @@ local function render_hud_strip()
     if C.inf_injector then tags[#tags + 1] = "\xE2\x88\x9EINJ" end
     if C.player_speed_on then tags[#tags + 1] = string.format("%.1fx", C.run_speed) end
     if C.game_speed_on then tags[#tags + 1] = string.format("G:%.1fx", C.game_speed) end
+    if C.skip_cutscenes then tags[#tags + 1] = "SKIP" end
     if C.motion_freeze then tags[#tags + 1] = R.freeze_paused and "FREEZE (paused)" or "FREEZE" end
     if C.stealth then tags[#tags + 1] = "GHOST" end
     if C.free_craft then tags[#tags + 1] = "CRAFT" end
@@ -8069,6 +8465,7 @@ local function ui_inventory()
         if C.remote_storage and imgui.button("Open / Close Item Box") then pcall(T.toggle_remote_storage) end
     end
     section("Item Spawner", CLR.CAT)
+    if IS_RE7 then imgui.text_colored("Items are added to the item box", CLR.MUTED) end
     if T._itemdb then
         local db = T._itemdb
         if #db.items == 0 then
@@ -8195,7 +8592,9 @@ local function ui_saves()
         pcall(T.refresh_saves)
     end
     if feature("unlimited_saves") then
-        tog("Unlimited Saves", "unlimited_saves", nil, nil, "Save count never increases - unlimited manual saves")
+        tog("Unlimited Saves", "unlimited_saves", nil, nil, IS_RE7
+            and "Saving on Madhouse does not use up a Cassette Tape"
+            or "Save count never increases - unlimited manual saves")
     end
     section("Quick Actions", CLR.CAT)
     imgui.push_style_color(0, 0xFF44BB44)
@@ -8384,6 +8783,7 @@ local HOTKEYS = {
     { "Enemy HP Panel", "hk_overlay", "enemy_scan" },
     { "Freeze Enemies", "hk_freeze", "freeze_enemies" },
     { "Game Speed", "hk_gamespeed", "game_speed" },
+    { "Auto-Skip Cutscenes", "hk_skip", "skip_cutscenes" },
     { "Quick Save", "hk_save", "save_slots" },
     { "Quick Load", "hk_load", "save_slots" },
     { "Remote Storage", "hk_remote_storage", "remote_storage" },
@@ -8690,11 +9090,12 @@ local function cached(name, seconds, produce)
 end
 
 local function world_difficulty()
-    if IS_RE9 then
+    do
         section("Difficulty Modifier", CLR.CAT)
         imgui.indent(scaled(6))
         if T._diff_state then
             local ds = T._diff_state
+            cached("difficulty", 2, T.difficulty_refresh)
             if not ds.scanned or #ds.rows == 0 then
                 imgui.text_colored("Scanning difficulties...", CLR.MUTED)
                 local now = os.clock()
@@ -8947,20 +9348,38 @@ end
 local function world_game_options()
     section("Game Options", CLR.CAT)
     if feature("map_reveal") then
-        tog("Show All Items on Map", "map_reveal", nil, nil, "Reveal all undiscovered items on map")
+        if IS_RE7 then
+            tog("Reveal Full Map", "map_reveal", nil, nil, "Open every room of the map without picking the maps up")
+        else
+            tog("Show All Items on Map", "map_reveal", nil, nil, "Reveal all undiscovered items on map")
+        end
     end
     if feature("highlight_items") then
-        tog("Highlight Items & Interactables", "highlight_items", nil, nil, "Show interact icons at any distance")
+        if IS_RE7 then
+            tog("Highlight Items", "highlight_items", nil, nil, "Keep the Psychostimulant item markers on")
+        else
+            tog("Highlight Items & Interactables", "highlight_items", nil, nil, "Show interact icons at any distance")
+        end
     end
     if feature("film_grain") then
         tog("Disable Film Grain", "disable_film_grain", restore_film_grain, nil, "Remove the film grain post-processing effect")
+    end
+    if feature("skip_cutscenes") then
+        tog("Auto-Skip Cutscenes", "skip_cutscenes", T.cutscene_release, "hk_skip",
+            "Jumps cutscenes to their end and cancels story movies.\nLoops that wait for input and pause screens are left alone.\nA seed with Skip Cutscenes does this itself")
+        if C.skip_cutscenes and R.cutscene_fast_forward then
+            imgui.same_line()
+            imgui.text_colored("fast-forwarding", CLR.ON)
+        end
     end
 end
 
 local function ui_world()
     if feature("game_speed") then world_game_speed() end
     if feature("difficulty") then world_difficulty() end
-    if feature("map_reveal") or feature("highlight_items") or feature("film_grain") then world_game_options() end
+    if feature("map_reveal") or feature("highlight_items") or feature("film_grain") or feature("skip_cutscenes") then
+        world_game_options()
+    end
     if feature("clear_points") then world_clear_points() end
     if feature("playtime") then world_playtime() end
     if feature("camera_pan") then world_camera() end
@@ -9003,6 +9422,7 @@ function T.lock_player_hp()
 end
 
 function T.set_film_grain(enabled)
+    if is_supported("set_film_grain") then return BACKEND.set_film_grain(enabled) end
     local rm = mgr("app.RenderingManager")
     if rm and rm:call("get__IsFilmGrainCustomFilterEnable") ~= enabled then
         rm:call("set__IsFilmGrainCustomFilterEnable", enabled)
@@ -9028,6 +9448,7 @@ re.on_frame(function()
     if C.hp_lock then pcall(T.lock_player_hp) end
     if tick % 4 == 0 and (C.inf_ammo or C.inf_melee or C.inf_durability) and T.arsenal_tick then pcall(T.arsenal_tick) end
     if (C.game_speed_on or R.game_speed_applied) and tick % 15 == 0 then pcall(T.game_speed_tick) end
+    if (C.skip_cutscenes or R.cutscene_fast_forward) and is_supported("cutscene_tick") then pcall(BACKEND.cutscene_tick) end
 
     local enemy_list_shown = tick - (R.enemy_list_shown_tick or -1000) < 60
     local spawn_markers_shown = IS_RE7 and C.show_spawns
@@ -9047,6 +9468,7 @@ re.on_frame(function()
     if C.enemy_speed_on and tick % 15 == 0 and not IS_RE7 then pcall(T.enemy_speed_tick) end
 
     if C.disable_film_grain and tick % 60 == 0 then pcall(T.set_film_grain, false) end
+    if tick % 30 == 15 and is_supported("world_tick") then pcall(BACKEND.world_tick) end
     if C.show_area and tick % 120 == 0 and T.scan_area_name then pcall(T.scan_area_name) end
     if C.show_items then
         if T.scan_indicator_items then pcall(T.scan_indicator_items) end
@@ -9085,6 +9507,8 @@ re.on_script_reset(function()
     if T.freeze_enemies then pcall(T.freeze_enemies) end
     if C.ohk and T.ohk_off then pcall(T.ohk_off) end
     if C.disable_film_grain then pcall(T.set_film_grain, true) end
+    if is_supported("world_restore") then pcall(BACKEND.world_restore) end
+    pcall(T.cutscene_release)
 end)
 
 re.on_config_save(cfg_save)
@@ -9114,7 +9538,8 @@ do
 
     local CHEATS = {
         "god_mode", "hp_lock", "stealth", "ohk", "no_recoil", "no_sway", "inf_ammo", "inf_melee", "inf_durability",
-        "inf_grenades", "inf_injector", "noclip", "motion_freeze", "game_speed_on", "player_speed_on", "enemy_speed_on",
+        "inf_grenades", "inf_injector", "noclip", "motion_freeze", "game_speed_on", "skip_cutscenes", "player_speed_on",
+        "enemy_speed_on",
         "unlock_recipes", "unlimited_saves", "map_reveal", "highlight_items", "free_craft", "remote_storage",
         "playtime_freeze", "freeze_x", "freeze_y", "freeze_z",
     }
@@ -9151,6 +9576,7 @@ do
         for _, key in ipairs(CHEATS) do C[key] = false end
         if T.freeze_enemies then pcall(T.freeze_enemies) end
         if T.game_speed_revert then pcall(T.game_speed_revert) end
+        pcall(T.cutscene_release)
         if T.reset_speed then pcall(T.reset_speed) end
         pcall(cfg_save)
         toast("All cheats off", 0xFFFF6666)
