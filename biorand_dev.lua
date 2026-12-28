@@ -2441,7 +2441,8 @@ state.draw_chapter_overlay_re7 = function()
     local row_h = 22
     local h = 20 + #lines * row_h + 10
     local x, y = state.re7_stack_take(h)
-    local w = state.re7_stack and state.re7_stack.w or (40 + width * 9)
+    state.re7_stack_fit(lines)
+    local w = state.re7_stack.w
 
     local fill = d2d and d2d.fill_rect or (draw and draw.filled_rect)
     local text = nil
@@ -8547,8 +8548,8 @@ local function build_levelflow_overlay_layout()
     local y = 80
 
     if IS_RE7 then
-        width = state.re7_stack and state.re7_stack.w or width
         x, y = state.re7_stack_take(height)
+        width = state.re7_stack.w
     else
         if cfg.show_enemy_spawn_overlay and state.enemy_spawn_metrics then
             local visible_count = math.min(#(state.enemy_spawn_entries or {}), ENEMY_SPAWN_OVERLAY_LIMIT)
@@ -8577,6 +8578,10 @@ local function build_levelflow_overlay_layout()
                 clamp_overlay_name(item.name),
                 tostring(item.state_text or "-")),
         }
+    end
+
+    if IS_RE7 then
+        state.re7_stack_fit_rows("Active LevelFlows", rows)
     end
 
     return {
@@ -8668,8 +8673,8 @@ local function build_enemy_spawn_zone_overlay_layout()
     local y = 80
 
     if IS_RE7 then
-        width = state.re7_stack and state.re7_stack.w or width
         x, y = state.re7_stack_take(height)
+        width = state.re7_stack.w
     else
         if cfg.show_enemy_spawn_overlay and state.enemy_spawn_metrics then
             local visible_count = math.min(#(state.enemy_spawn_entries or {}), ENEMY_SPAWN_OVERLAY_LIMIT)
@@ -8694,6 +8699,10 @@ local function build_enemy_spawn_zone_overlay_layout()
                 clamp_overlay_name(item.name),
                 tostring(item.state_text or "-")),
         }
+    end
+
+    if IS_RE7 then
+        state.re7_stack_fit_rows("Enemy Spawn Set", rows)
     end
 
     return {
@@ -9187,21 +9196,44 @@ end
 
 state.re7_stack_reset = function()
     local x, y, w = 30, 90, 460
+    local fitted = state.re7_stack and state.re7_stack.fit or 0
     local ok, layout = pcall(build_enemy_spawn_overlay_rows)
     if ok and layout then
         x = layout.x
-        w = layout.width
+        w = fitted > 0 and math.min(layout.width, fitted) or layout.width
         y = layout.y + layout.height + 14
     else
+        if fitted > 0 then w = fitted end
         local size = get_window_size()
         if size and size.w then x = math.max(30, size.w - w - 30) end
     end
-    state.re7_stack = { x = x, y = y, w = w }
+    state.re7_stack = { x = x, y = y, w = w, fit = 0 }
+end
+
+state.re7_stack_fit = function(lines)
+    local s = state.re7_stack
+    if not s then return end
+    local font = get_overlay_font(18, true)
+    for _, line in ipairs(lines) do
+        local text = (line:gsub("%s+$", ""))
+        local measured = nil
+        if font then
+            local ok, tw = pcall(font.measure, font, text)
+            if ok and type(tw) == "number" and tw > 0 then measured = tw end
+        end
+        s.fit = math.max(s.fit or 0, math.ceil(measured or (#text * 10)) + 28)
+    end
+end
+
+state.re7_stack_fit_rows = function(title, rows)
+    local lines = { title }
+    for _, row in ipairs(rows) do lines[#lines + 1] = row.line end
+    state.re7_stack_fit(lines)
 end
 
 state.re7_stack_take = function(height)
     local s = state.re7_stack
-    if not s then s = { x = 30, y = 90, w = 460 }; state.re7_stack = s end
+    if not s then s = { x = 30, y = 90, w = 460, fit = 0 }; state.re7_stack = s end
     local x, y = s.x, s.y
     s.y = y + (height or 0) + 14
     return x, y
