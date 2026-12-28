@@ -9195,18 +9195,11 @@ state.draw_enemy_spawn_overlay_window = function()
 end
 
 state.re7_stack_reset = function()
-    local x, y, w = 30, 90, 460
+    local x, y, w = 30, 60, 460
     local fitted = state.re7_stack and state.re7_stack.fit or 0
-    local ok, layout = pcall(build_enemy_spawn_overlay_rows)
-    if ok and layout then
-        x = layout.x
-        w = fitted > 0 and math.min(layout.width, fitted) or layout.width
-        y = layout.y + layout.height + 14
-    else
-        if fitted > 0 then w = fitted end
-        local size = get_window_size()
-        if size and size.w then x = math.max(30, size.w - w - 30) end
-    end
+    if fitted > 0 then w = fitted end
+    local size = get_window_size()
+    if size and size.w then x = math.max(30, size.w - w - 30) end
     state.re7_stack = { x = x, y = y, w = w, fit = 0 }
 end
 
