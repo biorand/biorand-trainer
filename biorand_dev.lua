@@ -17,14 +17,15 @@ local CFG_FILE = "biorand_object_explorer.json"
 local component_cache = {}
 
 local cfg = {
+    cfg_version = 2,
     show_dev_window = false,
     dev_active_tab = "capture",
     show_objects = true,
-    show_player_status_overlay = true,
-    show_levelflow_overlay = true,
-    show_enemy_spawn_zone_overlay = true,
-    show_enemy_spawn_overlay = true,
-    show_chapter_overlay = true,
+    show_player_status_overlay = false,
+    show_levelflow_overlay = false,
+    show_enemy_spawn_zone_overlay = false,
+    show_enemy_spawn_overlay = false,
+    show_chapter_overlay = false,
     show_enemy_esp = false,
     graphing_item_capture = false,
     enemy_esp_range = 50.0,
@@ -1013,6 +1014,16 @@ local function cfg_load()
         if data[key] ~= nil and type(data[key]) == type(cfg[key]) then
             cfg[key] = data[key]
         end
+    end
+
+    if (tonumber(data.cfg_version) or 1) < 2 then
+        cfg.show_player_status_overlay = false
+        cfg.show_levelflow_overlay = false
+        cfg.show_enemy_spawn_zone_overlay = false
+        cfg.show_enemy_spawn_overlay = false
+        cfg.show_chapter_overlay = false
+        cfg.cfg_version = 2
+        state.cfg_needs_save = true
     end
 end
 
@@ -9176,6 +9187,7 @@ state.draw_enemy_spawn_table_body = function(layout)
 end
 
 state.draw_enemy_spawn_overlay_window = function()
+    if IS_RE7 and not state.re7_in_play() then return end
     local layout = build_enemy_spawn_overlay_rows()
     if not layout then
         return
@@ -9192,6 +9204,11 @@ state.draw_enemy_spawn_overlay_window = function()
         state.draw_enemy_spawn_table_body(layout)
         imgui.end_window()
     end
+end
+
+state.re7_in_play = function()
+    local go = state.get_re7_player()
+    return go ~= nil
 end
 
 state.re7_stack_reset = function()
@@ -11663,7 +11680,10 @@ re.on_draw_ui(function()
 end)
 
 state.draw_all_overlays = function()
-    if IS_RE7 then pcall(state.re7_stack_reset) end
+    if IS_RE7 then
+        if not state.re7_in_play() then return end
+        pcall(state.re7_stack_reset)
+    end
     pcall(state.draw_player_status_overlay)
     pcall(draw_levelflow_overlay)
     pcall(draw_enemy_spawn_zone_overlay)
@@ -11729,5 +11749,9 @@ re.on_script_reset(function()
 end)
 
 cfg_load()
+if state.cfg_needs_save then
+    state.cfg_needs_save = nil
+    cfg_save()
+end
 log_info("Loaded for " .. tostring(GAME) .. ".")
 

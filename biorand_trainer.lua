@@ -6791,7 +6791,7 @@ end
 -- == Enemy Panel (D2D) ==
 
 local function draw_enemy_panel()
-    if not C.enemy_panel then return end
+    if not C.enemy_panel or not R.in_game then return end
     if not has_d2d and not has_draw then return end
     if has_d2d then _panel_d2d_font = OFont.get(C.panel_font, true) end
 
@@ -6981,7 +6981,7 @@ end
 
 
 local function render_hud_strip()
-    if not C.show_hud then return end
+    if not C.show_hud or not R.in_game then return end
     if not has_d2d then return end
     local tags = {}
     if C.god_mode then tags[#tags + 1] = "GOD" end
@@ -7079,7 +7079,7 @@ local function dev_scan_due(tick)
 end
 
 local function render_dev_overlay()
-    if not C.show_dev_overlay then return end
+    if not C.show_dev_overlay or not R.in_game then return end
     if not has_d2d and not has_draw then return end
 
     if not R._dev_first_scan then
@@ -7684,7 +7684,7 @@ if has_d2d then
         pcall(render_hud_strip)
         pcall(render_dev_overlay)
         pcall(render_spawn_markers)
-        pcall(render_damage_numbers, true)
+        if C.show_damage and T.render_damage_numbers then pcall(T.render_damage_numbers, true) end
     end)
 end
 
