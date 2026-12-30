@@ -1,29 +1,48 @@
--- BioRand Trainer v1.0 by namsku, for REFramework.
--- Supports RE9, RE8, RE7, RE3 and Onimusha (WIP).
-
 local GAME    = reframework:get_game_name()
 local IS_RE7  = (GAME == "re7")
 local IS_RE8  = (GAME == "re8")
 local IS_RE9  = (GAME == "re9")
 local IS_RE3  = (GAME == "re3")
+local IS_RE4  = (GAME == "re4")
 local IS_ONIMUSHA = (GAME == "onimusha_wots")
-if not (IS_RE7 or IS_RE8 or IS_RE3 or IS_ONIMUSHA) then IS_RE9 = true end
+if not (IS_RE7 or IS_RE8 or IS_RE3 or IS_RE4 or IS_ONIMUSHA) then IS_RE9 = true end
 
 local TITLE   = "BioRand Trainer v1.0 by namsku"
+local imgui = setmetatable({}, {
+    __index = function(proxy, name)
+        local raw = _G.imgui
+        local fn = raw and raw[name]
+        if type(fn) ~= "function" or type(name) ~= "string" then
+            return fn
+        end
+        if not (name:find("^input_") or name:find("^drag_") or name:find("^slider_")) then
+            rawset(proxy, name, fn)
+            return fn
+        end
+        local wrapped = function(...)
+            local results = table.pack(fn(...))
+            local ok, active = pcall(raw.is_item_active)
+            if ok and active then _G.biorand_text_input_until = os.clock() + 0.5 end
+            return table.unpack(results, 1, results.n)
+        end
+        rawset(proxy, name, wrapped)
+        return wrapped
+    end,
+})
 local CFG     = "biorand_trainer_v1.json"
-
--- == Per-game backend ==
 
 local BACKEND_RE9 = {}
 local BACKEND_RE8 = {}
 local BACKEND_RE7 = {}
 local BACKEND_RE3 = {}
+local BACKEND_RE4 = {}
 local BACKEND_ONIMUSHA = {}
 local BACKEND = IS_RE7 and BACKEND_RE7
     or (IS_RE8 and BACKEND_RE8
     or (IS_RE3 and BACKEND_RE3
+    or (IS_RE4 and BACKEND_RE4
     or (IS_ONIMUSHA and BACKEND_ONIMUSHA
-    or BACKEND_RE9)))
+    or BACKEND_RE9))))
 
 local function is_supported(name)
     return type(BACKEND[name]) == "function"
@@ -104,8 +123,6 @@ function RE8.expire_enemy_cores()
     RE8.enemy_core_seen = {}
     RE8.actor_cache = {}
 end
-
--- == Config / Persistence ==
 
 local C = {
     god_mode       = false,
@@ -367,8 +384,6 @@ pcall(cfg_load)
 C.motion_freeze = false
 C.noclip = false
 
--- == Runtime State (NOT persisted) ==
-
 local R = {
     tick         = 0,
     hooks_ok     = false,
@@ -395,8 +410,6 @@ local R = {
     in_game        = false,
 }
 
--- == Toast Notification System ==
-
 local toast_list = {}
 
 local function toast(msg, col)
@@ -406,8 +419,6 @@ local function toast(msg, col)
     }
     while #toast_list > 5 do table.remove(toast_list, 1) end
 end
-
--- == Singleton Cache ==
 
 local _s = {}
 
@@ -419,10 +430,8 @@ local function mgr(name)
     return nil
 end
 
--- == Player Accessors ==
-
 local function pctx()
-    local m = mgr("app.CharacterManager")
+    local m = mgr(IS_RE4 and "chainsaw.CharacterManager" or "app.CharacterManager")
     if not m then return nil end
     local ok, c = pcall(m.call, m, "getPlayerContextRef")
     return ok and c or nil
@@ -508,7 +517,7 @@ local function hp_vals()
 end
 
 local function get_enemy_list()
-    local m = mgr("app.CharacterManager")
+    local m = mgr(IS_RE4 and "chainsaw.CharacterManager" or "app.CharacterManager")
     if not m then return nil, 0 end
     local ok, el = pcall(m.call, m, "get_EnemyContextList")
     if not ok or not el then return nil, 0 end
@@ -521,8 +530,6 @@ local function dist3(a, b)
     local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
     return math.sqrt(dx*dx + dy*dy + dz*dz)
 end
-
--- == Enemy Type Resolution (KindID) ==
 
 local function get_kind_name(ctx)
     if not ctx then return nil end
@@ -540,8 +547,6 @@ local function get_kind_name(ctx)
     if val then return string.format("Enemy_%d", val) end
     return nil
 end
-
--- == Localized Character Names ==
 
 local _msg_guid_method = nil
 local _msg_get_method = nil
@@ -589,8 +594,6 @@ local function get_localized_name(kind_obj)
     return result
 end
 
--- == Rank / Dynamic Adjustment Data ==
-
 local function fetch_rank_data()
     local data = {rank = nil, points = nil, e_dmg = nil, e_wince = nil, e_move = nil, p_dmg = nil,
                   ch_e_dmg = nil, ch_e_wince = nil, ch_e_move = nil, ch_p_dmg = nil, ch_r_point = nil}
@@ -630,8 +633,6 @@ local function fetch_rank_data()
     return data
 end
 
--- == Player name via character context ==
-
 local function player_name()
     if IS_RE8 or IS_RE7 then return "Ethan" end
     if IS_RE3 then
@@ -649,6 +650,10 @@ local function player_name()
             if n:find("pl2000") or n:find("Carlos") then return "Carlos" end
         end
         return "Player"
+    end
+    if IS_RE4 then
+        local resolved = T and T.re4_player_name and T.re4_player_name()
+        return resolved or "Player"
     end
     local c = pctx()
     if not c then return "Player" end
@@ -671,8 +676,6 @@ local function player_hp_level()
     pcall(function() mlv = h:call("get_MaxHitPointLevel") end)
     return lv, mlv
 end
-
--- == Friendly Enemy Names ==
 
 local ENEMY_NAMES = {
     cp_B000 = "Zombie",
@@ -706,8 +709,6 @@ local function friendly_name(raw)
     if not raw then return "Enemy" end
     return ENEMY_NAMES[raw] or raw
 end
-
--- == Enemy Scanner ==
 
 local function extract_go_guid(go)
     if not go then return nil end
@@ -975,8 +976,6 @@ local function update_enemy_positions()
     end
 end
 
--- == Shared context table (T) ==
-
 T = {
     C = C,
     R = R,
@@ -1065,7 +1064,15 @@ do
             return has_type("app.GuiCraftRecipe") or has_method("app.ItemManager", "isSealCraftRecipe")
         end,
         remote_storage = function() return IS_RE9 or is_supported("toggle_remote_storage") end,
+        item_spawner = function()
+            return IS_RE9 or IS_RE8 or is_supported("item_add") or has_type("app.ItemID")
+        end,
+        item_indicators = function() return IS_RE8 or has_type("app.ItemManager") end,
+        inventory = function()
+            return T.feature("unlock_recipes") or T.feature("remote_storage") or T.feature("item_spawner")
+        end,
         freeze_enemies = function() return is_supported("each_freezable_enemy") end,
+        kill_all = function() return is_supported("kill_all") end,
         enemy_speed = function()
             if IS_RE7 then return has_method("app.EnemyActionController", "get_latestAnimationSpeedRateForRank") end
             return has_method("app.CharacterManager", "get_EnemyContextList")
@@ -1127,7 +1134,6 @@ local refresh_saves
 
 local RE7
 
--- == Features ==
 do
 local C, R = T.C, T.R
 local mgr, toast, php, pctx, ppos, pxf, hp_vals = T.mgr, T.toast, T.php, T.pctx, T.ppos, T.pxf, T.hp_vals
@@ -1135,8 +1141,6 @@ local get_scene = T.get_scene
 local scan_enemies, get_kind_name = T.scan_enemies, T.get_kind_name
 local cfg_save, cfg_flush = T.cfg_save, T.cfg_flush
 local dist3 = T.dist3
-
--- == God Mode ==
 
 local GOD_MODE_REQ_KEY = "BioRandTrainer_God"
 local _bool_holder_td = sdk.find_type_definition("app.ReferenceCountBoolRequestHolder")
@@ -1243,8 +1247,6 @@ local function god_off()
     if is_supported("god_off") then BACKEND.god_off() end
 end
 
--- == One-Hit Kill (HP suppression) ==
-
 T.OHK_HP = 2
 
 local function enemy_hp_get(h)
@@ -1304,8 +1306,6 @@ local function ohk_off()
     end
 end
 
--- == Player Speed (motion layer + MovementDriver hook) ==
-
 local _motion_type = sdk.typeof("via.motion.Motion")
 
 BACKEND_RE9.get_player_layer = function()
@@ -1345,7 +1345,6 @@ local function get_motion_type()
     return nil
 end
 
--- == Onimusha backend (WIP) ==
 local oni = {}
 function oni.info()
     local pm = mgr("app.PlayerManager")
@@ -1458,7 +1457,6 @@ BACKEND_ONIMUSHA.scan_enemies = function()
     return out
 end
 
--- == RE3 backend ==
 if IS_RE3 then
 
 local RE3_KIND_NAMES = {
@@ -1695,6 +1693,374 @@ end
 
 end
 
+if IS_RE4 then
+
+local RE4_KINDS = {
+    [100000] = { "ch0_a0z0", "Leon" },
+    [110000] = { "ch0_a1z0", "Ada" },
+    [200000] = { "ch1_c0z0", "Villager" },
+    [200001] = { "ch1_c0z1", "Zealot" },
+    [200002] = { "ch1_c0z2", "Soldier" },
+    [200003] = { "ch1_d1z1", "Chainsaw" },
+    [200004] = { "ch1_d2z0", "Colmillos" },
+    [200005] = { "ch1_d3z0", "Novistador" },
+    [200006] = { "ch1_f0z0", "El Gigante" },
+    [200007] = { "ch1_f1z0", "Del Lago" },
+    [200008] = { "ch1_d0z0", "Garrador" },
+    [200009] = { "ch1_e0z0", "Arana" },
+    [200010] = { "ch1_c8z0", "Brute" },
+    [200011] = { "ch1_b7z0", "Krauser" },
+    [200012] = { "ch1_d4z0", "Regenerador" },
+    [200013] = { "ch1_f7z0", "Krauser" },
+    [200014] = { "ch1_d5z0", nil },
+    [200015] = { "ch1_f2z0", "Verdugo" },
+    [200016] = { "ch1_d6z0", "Armadura" },
+    [200017] = { "ch1_f6z0", "Salazar" },
+    [200018] = { "ch1_f8z0", "Sadler" },
+    [200019] = { "ch1_b5z1", "Mendez" },
+    [200020] = { "ch1_f4z1", "Mendez" },
+    [200021] = { "ch1_f5z1", "Mendez" },
+    [200022] = { "ch4_d7z0", "Martinico" },
+    [200023] = { "ch4_f9z0", "El Gigante" },
+    [200024] = { "ch4_faz0", "Pesanta (Phantom)" },
+    [200025] = { "ch4_faz1", "Pesanta" },
+    [200026] = { "ch1_fcz0", "Sadler" },
+    [200027] = { "ch1_fdz0", "Sadler" },
+    [200028] = { "ch4_fez0", "Sadler (Human)" },
+    [200029] = { "ch4_fbz0", "U-3" },
+    [200030] = { "ch2_a1z0", "Ashley" },
+    [200032] = { "ch2_a3z0", "Ashley" },
+    [200036] = { "ch2_b0z0", "Police" },
+    [200047] = { "ch2_bd00", "Dead Cloak" },
+    [380000] = { "ch3_a8z0", nil },
+    [81104] = { "ch8_gaz0", "Pig" },
+    [81105] = { "ch8_g3z0", "Cow" },
+    [81106] = { "ch8_g0z0", "Wolf" },
+    [81107] = { "ch8_g2z0", "Viper" },
+    [81109] = { "ch7_k0z0", "Chainsaw (Mad)" },
+}
+
+local RE4_KIND_BY_NAME = {}
+for id, entry in pairs(RE4_KINDS) do RE4_KIND_BY_NAME[entry[1]] = id end
+
+local r4 = { methods = {} }
+
+function r4.method(obj, name)
+    if not obj then return nil end
+    local ok, td = pcall(obj.get_type_definition, obj)
+    if not ok or not td then return nil end
+    local ok_name, full = pcall(td.get_full_name, td)
+    local key = (ok_name and tostring(full) or tostring(td)) .. "|" .. name
+    local cached = r4.methods[key]
+    if cached == nil then
+        local found = nil
+        pcall(function() found = td:get_method(name) end)
+        cached = found or false
+        r4.methods[key] = cached
+    end
+    return cached or nil
+end
+
+function r4.param_count(m)
+    local ok, n = pcall(m.get_num_params, m)
+    return ok and n or nil
+end
+
+function r4.param_type(m, index)
+    local ok, full = pcall(function() return m:get_param_types()[index]:get_full_name() end)
+    if not ok or full == nil then return nil end
+    return tostring(full)
+end
+
+function r4.get(obj, name)
+    local m = r4.method(obj, name)
+    if not m or r4.param_count(m) ~= 0 then return nil, false end
+    local ok, v = pcall(m.call, m, obj)
+    if not ok then return nil, false end
+    return v, true
+end
+
+function r4.get_first(obj, names)
+    for _, name in ipairs(names) do
+        local v, ok = r4.get(obj, name)
+        if ok and v ~= nil then return v end
+    end
+    return nil
+end
+
+function r4.set_bool(obj, names, value)
+    local any = false
+    for _, name in ipairs(names) do
+        local m = r4.method(obj, name)
+        if m and r4.param_count(m) == 1 and r4.param_type(m, 1) == "System.Boolean" then
+            if pcall(m.call, m, obj, value) then any = true end
+        end
+    end
+    return any
+end
+
+function r4.set_number(obj, names, value)
+    for _, name in ipairs(names) do
+        local m = r4.method(obj, name)
+        if m and r4.param_count(m) == 1 then
+            local pt = r4.param_type(m, 1)
+            local arg = nil
+            if pt == "System.Int32" or pt == "System.UInt32" or pt == "System.Int64" then
+                arg = math.floor(value + 0.5)
+            elseif pt == "System.Single" or pt == "System.Double" then
+                arg = value + 0.0
+            end
+            if arg ~= nil and pcall(m.call, m, obj, arg) then return true end
+        end
+    end
+    return false
+end
+
+function r4.to_int(v)
+    if v == nil then return nil end
+    if type(v) == "number" then return math.tointeger(v) or v end
+    local n = tonumber(v)
+    if n then return math.tointeger(n) or n end
+    local ok, s = pcall(tostring, v)
+    if ok and s then
+        n = tonumber(s)
+        if n then return math.tointeger(n) or n end
+        local id = RE4_KIND_BY_NAME[s]
+        if id then return id end
+    end
+    return nil
+end
+
+function r4.kind(ctx)
+    local raw = r4.get(ctx, "get_KindID")
+    local id = r4.to_int(raw)
+    local entry = id and RE4_KINDS[id]
+    if entry then return entry[1], entry[2] end
+    if id then return string.format("Kind_%d", id), nil end
+    local name = get_kind_name(ctx)
+    return name, nil
+end
+
+function r4.body(ctx)
+    if not ctx then return nil end
+    return r4.get_first(ctx, { "get_BodyGameObject", "get_GameObject" })
+end
+
+function r4.transform(go)
+    if not go then return nil end
+    local ok, xf = pcall(go.call, go, "get_Transform")
+    return ok and xf or nil
+end
+
+function r4.hp_cur(h)
+    return r4.to_int(r4.get_first(h, { "get_CurrentHitPoint" }))
+end
+
+function r4.hp_max(h)
+    return r4.to_int(r4.get_first(h, { "get_CurrentMaximumHitPoint", "get_DefaultHitPoint", "get_MaxHitPoint" }))
+end
+
+function r4.hp_write(h, value)
+    if not h then return false end
+    return r4.set_number(h, { "set_CurrentHitPoint" }, value)
+end
+
+function r4.stage()
+    local c = pctx()
+    if not c then return nil end
+    local ok, v = pcall(c.call, c, "get_CurrentStageID")
+    if not ok then return nil end
+    return r4.to_int(v)
+end
+
+T.re4_player_name = function()
+    local _, label = r4.kind(pctx())
+    return label
+end
+
+BACKEND_RE4.get_player_transform = function()
+    return r4.transform(r4.body(pctx()))
+end
+
+BACKEND_RE4.get_player_hp = function()
+    local h = php()
+    if not h then return nil, nil end
+    local cur = r4.hp_cur(h)
+    if cur == nil then return nil, nil end
+    return cur, (r4.hp_max(h) or cur)
+end
+
+BACKEND_RE4.set_player_hp = function(value)
+    return r4.hp_write(php(), value)
+end
+
+BACKEND_RE4.set_player_position = function(xf, pos)
+    if not xf or not pos then return end
+    local cc = nil
+    pcall(function()
+        local go = xf:call("get_GameObject")
+        if go then cc = go:call("getComponent(System.Type)", sdk.typeof("via.physics.CharacterController")) end
+    end)
+    if cc then pcall(cc.call, cc, "warp") end
+    pcall(xf.call, xf, "set_Position", pos)
+    if cc then pcall(cc.call, cc, "warp") end
+end
+
+BACKEND_RE4.god_on = function()
+    local h = php()
+    if not h then return end
+    R.hp_ref = h
+    r4.set_bool(h, { "set_Invincible", "set_IsInvincible", "set_NoDamage", "set_NoDeath" }, true)
+    local cur, mx = r4.hp_cur(h), r4.hp_max(h)
+    if cur and mx and mx > 0 and cur < mx then r4.hp_write(h, mx) end
+end
+
+BACKEND_RE4.god_off = function()
+    local h = R.hp_ref or php()
+    if not h then return end
+    r4.set_bool(h, { "set_Invincible", "set_IsInvincible", "set_NoDamage", "set_NoDeath" }, false)
+end
+
+BACKEND_RE4.enemy_hp_get = function(h)
+    return r4.hp_cur(h)
+end
+
+BACKEND_RE4.enemy_hp_set = function(h, v)
+    r4.hp_write(h, v)
+end
+
+BACKEND_RE4.scan_enemies = function()
+    local out = {}
+    local el, n = get_enemy_list()
+    if not el or n <= 0 then R.total_enemies = 0; return out end
+    R.total_enemies = n
+    local pp = ppos()
+    for i = 0, math.min(n - 1, 200) do
+        pcall(function()
+            local ctx = el:call("get_Item", i)
+            if not ctx then return end
+            local go = r4.body(ctx)
+            local xf = r4.transform(go)
+            local p = nil
+            if xf then pcall(function() p = xf:call("get_Position") end) end
+            if not p then return end
+            local pos = { x = p.x, y = p.y, z = p.z }
+            local hp_obj = r4.get(ctx, "get_HitPoint")
+            local cur = hp_obj and r4.hp_cur(hp_obj)
+            local mx = hp_obj and r4.hp_max(hp_obj)
+            local dead = hp_obj and r4.get(hp_obj, "get_IsDead") == true
+            if not dead and cur ~= nil and cur <= 0 then dead = true end
+            local raw_kind, label = r4.kind(ctx)
+            local go_name = nil
+            pcall(function() go_name = tostring(go:call("get_Name") or "?") end)
+            local kind_type = raw_kind
+            if not kind_type then
+                pcall(function() kind_type = ctx:get_type_definition():get_full_name() end)
+            end
+            out[#out + 1] = {
+                ctx = ctx, go = go, name = label or raw_kind or go_name or "Enemy",
+                hp = cur or 0, mhp = mx or cur or 0, pos = pos,
+                dist = pp and dist3(pos, pp) or 0, hp_obj = hp_obj, dead = dead == true,
+                guid = extract_go_guid(go), go_addr = extract_go_addr(go), go_name = go_name,
+                kind_type = kind_type, spawn_id = nil,
+            }
+        end)
+    end
+    table.sort(out, function(a, b) return a.dist < b.dist end)
+    return out
+end
+
+BACKEND_RE4.kill_all = function()
+    local targets = #R.enemies > 0 and R.enemies or BACKEND_RE4.scan_enemies()
+    local n = 0
+    for _, e in ipairs(targets) do
+        if not e.dead and e.hp_obj and r4.hp_write(e.hp_obj, 0) then n = n + 1 end
+    end
+    log.info(("[Trainer] Killed %d"):format(n))
+end
+
+BACKEND_RE4.each_freezable_enemy = function(visit)
+    for _, e in ipairs(R.enemies) do
+        if e.go then pcall(visit, e.go, false) end
+    end
+end
+
+BACKEND_RE4.get_player_layer = function()
+    local go = r4.body(pctx())
+    if not go or not _motion_type then return nil end
+    local mot = go:call("getComponent(System.Type)", _motion_type)
+    if not mot then return nil end
+    return mot:call("getLayer", 0)
+end
+
+BACKEND_RE4.nc_resolve = function()
+    local go = r4.body(pctx())
+    local xf = r4.transform(go)
+    if not xf then return nil, nil end
+    local function component(type_name)
+        local found = nil
+        pcall(function() found = go:call("getComponent(System.Type)", sdk.typeof(type_name)) end)
+        return found
+    end
+    return xf, component("via.physics.CharacterController"), go,
+        component("via.dynamics.RigidBodySet"), component("via.physics.Colliders")
+end
+
+BACKEND_RE4.spawn_points = function()
+    local out = {}
+    local scene = get_scene()
+    if not scene then return out end
+    local controllers = scene:call("findComponents(System.Type)", sdk.typeof("chainsaw.CharacterSpawnController"))
+    if not controllers then return out end
+    for _, controller in ipairs(controllers:get_elements()) do
+        pcall(function()
+            local child = controller:call("get_GameObject"):call("get_Transform"):call("get_Child")
+            while child do
+                local go = child:call("get_GameObject")
+                local pos = child:call("get_Position")
+                out[#out + 1] = {
+                    name = tostring(go:call("get_Name")),
+                    x = pos.x, y = pos.y, z = pos.z,
+                    type = "SpawnParam",
+                    guid = extract_go_guid(go),
+                    go_addr = extract_go_addr(go),
+                }
+                child = child:call("get_Next")
+            end
+        end)
+    end
+    return out
+end
+
+BACKEND_RE4.scan_area_name = function()
+    local stage = r4.stage()
+    if stage then R.area_name = string.format("Stage %d", stage) end
+end
+
+BACKEND_RE4.scan_chapter = function()
+    local scene_name = "(unknown)"
+    pcall(function()
+        local scene = get_scene()
+        if not scene then return end
+        local nm = nil
+        pcall(function() nm = tostring(scene:call("get_Name") or "") end)
+        if nm and nm ~= "" and nm ~= "nil" then scene_name = nm end
+    end)
+    local stage = r4.stage()
+    R.chapter_info = {
+        scene = scene_name,
+        chapter_name = stage and string.format("Stage %d", stage) or nil,
+        progress = stage,
+        scenario_time = nil,
+        is_main_game = true,
+        level_progress = nil,
+        level_progress_name = nil,
+    }
+    return R.chapter_info
+end
+
+end
+
 
 local function set_layer_speed(spd)
     local layer = get_player_layer()
@@ -1734,7 +2100,7 @@ re.on_pre_application_entry("LateUpdateBehavior", function()
         R.speed_factor = C.player_speed
         return
     end
-    if IS_RE8 or IS_ONIMUSHA then
+    if IS_RE8 or IS_RE4 or IS_ONIMUSHA then
         R.speed_factor = C.player_speed
         set_layer_speed(C.player_speed)
         return
@@ -1749,8 +2115,6 @@ re.on_pre_application_entry("LateUpdateBehavior", function()
         reset_speed()
     end
 end)
-
--- == Arsenal (Infinite Ammo / Melee) ==
 
 BACKEND_RE9.arsenal_tick = function()
     local im = mgr("app.ItemManager")
@@ -1801,8 +2165,6 @@ end
 local function arsenal_off()
     if is_supported("arsenal_off") then BACKEND.arsenal_off() end
 end
-
--- == Enemy Control ==
 
 BACKEND_RE9.kill_all = function()
     local targets = #R.enemies > 0 and R.enemies or scan_enemies()
@@ -1963,8 +2325,6 @@ local function stealth_tick()
 end
 T.stealth_tick = stealth_tick
 
--- == Position / Bookmark ==
-
 BACKEND_RE9.set_player_position = function(xf, pos)
     xf:call("set_Position", pos)
 end
@@ -1993,8 +2353,6 @@ local function pos_freeze()
         pcall(BACKEND.set_player_position, xf, Vector3f.new(nx, ny, nz))
     end
 end
-
--- == Game Speed ==
 
 local _gs_set = nil
 pcall(function()
@@ -2066,8 +2424,6 @@ local function enemy_speed_tick()
     end
 end
 T.enemy_speed_tick = enemy_speed_tick
-
--- == Save Slots ==
 
 local SaveTypes = {}
 
@@ -2398,8 +2754,6 @@ local function load_scene_jump_tick()
     end)
 end
 
--- == Speedrunner / Overlay helpers ==
-
 local function scan_area_name()
     if is_supported("scan_area_name") then return BACKEND.scan_area_name() end
     pcall(function()
@@ -2435,8 +2789,6 @@ local function scan_area_name()
     end)
 end
 
--- == Remote Storage ==
-
 local function toggle_remote_storage()
     if is_supported("toggle_remote_storage") then return BACKEND.toggle_remote_storage() end
     pcall(function()
@@ -2455,8 +2807,6 @@ local function toggle_remote_storage()
     end)
 end
 
--- == Hotkeys ==
-
 local key_was_down = {}
 
 local function key_pressed(vk)
@@ -2465,7 +2815,11 @@ local function key_pressed(vk)
     down = ok and down == true
     local was_down = key_was_down[vk]
     key_was_down[vk] = down
-    return down and not was_down
+    return down and not was_down and os.clock() >= (_G.biorand_text_input_until or 0)
+end
+
+local function mark_key_held(vk)
+    key_was_down[vk] = true
 end
 
 local function toggle_by_hotkey(hotkey, option, off_fn, display_name)
@@ -2557,8 +2911,6 @@ local function hotkeys()
     if not handled[C.hk_save] and key_pressed(C.hk_save) then quick_save() end
     if not handled[C.hk_load] and key_pressed(C.hk_load) then quick_load() end
 end
-
--- == Playtime Modifier ==
 
 local TICKS_PER_SECOND = 10000000
 
@@ -2653,8 +3005,6 @@ local function freeze_playtime_tick()
     end)
 end
 
--- == Credit / CP Modifier ==
-
 local function apply_cp()
     local done = false
     pcall(function()
@@ -2681,8 +3031,6 @@ local function apply_cp()
     if done then toast(string.format("CP set to %d", C.cp_value), 0xFF88FF44)
     else toast("CP update failed", 0xFFFF6666) end
 end
-
--- == Challenges Unlocker (via AchievementManager synergy list) ==
 
 local function get_synergy_list()
     local list, count = nil, 0
@@ -2792,8 +3140,6 @@ local function unlock_challenges(mode, target_index)
     else toast("Challenge toggled", 0xFF44DDFF) end
 end
 
--- == Camera Pan / Offset ==
-
 local _cam_state = {
     native_offset = nil,
     active_param  = nil,
@@ -2871,8 +3217,6 @@ local function install_camera_hooks()
 end
 
 pcall(install_camera_hooks)
-
--- == Item Spawner ==
 
 local _itemdb = {
     items = {},
@@ -3115,8 +3459,6 @@ local function item_spawn_add(item, count)
     end)
 end
 
--- == Perspective Switcher (1P ↔ 3P) ==
-
 local function get_current_view_mode()
     local mode = nil
     pcall(function()
@@ -3179,6 +3521,7 @@ T.save_op_tick = save_op_tick
 T.scan_area_name = scan_area_name
 T.toggle_remote_storage = toggle_remote_storage
 T.hotkeys = hotkeys
+T.mark_key_held = mark_key_held
 T.SaveTypes = SaveTypes
 T.get_game_timers = get_game_timers
 T.apply_playtime = apply_playtime
@@ -3500,7 +3843,6 @@ T.re8_unlock_all = re8_unlock_all
 T.re8_unlock_tick = re8_unlock_tick
 end
 
--- == NoClip ==
 do
 local C, R = T.C, T.R
 local pctx, php, toast = T.pctx, T.php, T.toast
@@ -3520,7 +3862,6 @@ local nc = {
     active = false,
 }
 
--- == Game-active detection ==
 local function clear_game_refs()
     RE8.player.go = nil
     RE8.player.transform = nil
@@ -3544,7 +3885,6 @@ local function clear_game_refs()
     R.frozen_pos = nil
 end
 
--- == RE8 player discovery ==
 local nc_last_walk = -10
 local nc_walk_found = false
 
@@ -3795,8 +4135,6 @@ local function nc_set_rot(rot)
     return ok
 end
 
--- == Physics pass-through ==
-
 local function nc_save_originals()
     nc.saved = nil
     if IS_RE7 then
@@ -3881,7 +4219,6 @@ local function nc_restore_collision()
     end
 end
 
--- == Freeze the player's animation while noclip is ON ==
 local function nc_disable_animation()
     if IS_RE7 then return end
     if not C.noclip then return end
@@ -3898,7 +4235,6 @@ local function nc_restore_animation()
     end
 end
 
--- == Anti-Death Guard Hooks ==
 local PREHOOK_CONTINUE = sdk.PreHookResult.CALL_ORIGINAL
 local PREHOOK_SKIP     = sdk.PreHookResult.SKIP_ORIGINAL
 
@@ -3970,7 +4306,6 @@ local function nc_install_hooks()
 
 end
 
--- == Q/E input freeze ==
 local NC_QE_VKS = { [0x45] = true, [0x51] = true, [0x43] = true }
 
 local function nc_install_input_hook()
@@ -4011,7 +4346,6 @@ local function nc_install_input_hook()
     end
 end
 
--- == Keep the player grounded while noclip is ON ==
 local function nc_install_ground_hooks()
     if nc.ground_hooks_installed then return end
     nc.ground_hooks_installed = true
@@ -4045,7 +4379,6 @@ local function nc_install_ground_hooks()
     end
 end
 
--- == Per-frame ground-field write ==
 local function nc_keep_grounded()
     if not C.noclip then return end
     pcall(function()
@@ -4066,7 +4399,6 @@ local function nc_keep_grounded()
     end)
 end
 
--- == Suppress residual fall damage ==
 local function nc_suppress_fall()
     if not C.noclip_no_fall then return end
     pcall(function()
@@ -4081,7 +4413,6 @@ local function nc_suppress_fall()
     end)
 end
 
--- == Restore fall system after noclip ==
 local function nc_restore_fall()
     local ctx = pctx()
     if not ctx then return end
@@ -4094,7 +4425,6 @@ local function nc_restore_fall()
     end)
 end
 
--- == Main noclip tick (called every frame) ==
 local nc_last_tick = os.clock()
 
 local function noclip_tick()
@@ -4208,15 +4538,12 @@ local function noclip_off()
     toast("NoClip OFF", 0xFFFF6666)
 end
 
--- == Exports ==
-
 T.noclip_tick = noclip_tick
 T.noclip_on = noclip_on
 T.noclip_off = noclip_off
 T.nc_state = nc
 end
 
--- == Chapters ==
 do
 local C, R = T.C, T.R
 local mgr, toast, get_scene = T.mgr, T.toast, T.get_scene
@@ -4265,8 +4592,6 @@ local chapter_ui = {
     progress_target_value = 0,
 }
 
-
--- == MurmurHash2 - matches game's internal hash for progress names ==
 
 local band, bxor, rshift, lshift
 if bit then
@@ -4320,8 +4645,6 @@ local function compute_hash(name)
     if ok then return result end
     return nil
 end
-
--- == Progress Cache - persisted to JSON ==
 
 local PROGRESS_CACHE_FILE = "re9_progress_cache.json"
 local chapter_progress_cache = {}
@@ -4405,8 +4728,6 @@ local function cache_progress_value(hash, value)
     log.info("[Trainer] Discovered progress value: " .. entry.name .. " = " .. tostring(value))
 end
 
--- == Progress Hooks - capture progress names and values during gameplay ==
-
 local function install_progress_value_hook()
     if progress_value_hook_installed then return end
     pcall(function()
@@ -4479,8 +4800,6 @@ end
 
 install_progress_hook()
 install_progress_value_hook()
-
--- == Chapter Info Update - reads scene, scenario time, level progress ==
 
 
 local chapter_info = {
@@ -4618,8 +4937,6 @@ local function scan_chapter()
     if is_supported("scan_chapter") then return BACKEND.scan_chapter() end
     return R.chapter_info
 end
-
--- == Per-game backend: RE7 ==
 
 RE7 = {
     enemy_name_map = {
@@ -5427,8 +5744,6 @@ do
     end
 end
 
--- == Jump Continuation - monitors transition, optionally sets progress ==
-
 local jump_cont = {
     active = false,
     target_scene = nil,
@@ -5500,8 +5815,6 @@ local function process_jump_continuation()
     end
 end
 
--- == Jump To Chapter - with optional progress entry ==
-
 local function jump_to_chapter(scene_name, progress_entry)
     if jump_cont.active then
         log.info("[Trainer] JUMP: cancelling previous jump")
@@ -5567,8 +5880,6 @@ local function jump_to_chapter(scene_name, progress_entry)
     return true, "Jump to " .. scene_name .. " initiated"
 end
 
--- == Return to Title ==
-
 local function return_to_title()
     pcall(function()
         jump_cont.active = false
@@ -5580,15 +5891,12 @@ local function return_to_title()
     end)
 end
 
--- == Exports ==
-
 T.scan_chapter = scan_chapter
 T.jump_to_chapter = jump_to_chapter
 T.process_jump_continuation = process_jump_continuation
 T.jump_cont = jump_cont
 end
 
--- == Difficulty ==
 do
 local C, R = T.C, T.R
 local mgr, toast = T.mgr, T.toast
@@ -5714,7 +6022,6 @@ T.difficulty_refresh = difficulty_refresh
 T.difficulty_apply = difficulty_apply
 end
 
--- == Item Indicator ==
 do
 local C, R = T.C, T.R
 local mgr, toast = T.mgr, T.toast
@@ -6146,7 +6453,6 @@ end
 T.scan_indicator_items = scan_indicator_items
 end
 
--- == Hooks ==
 do
 local C, R = T.C, T.R
 
@@ -6662,7 +6968,6 @@ end
 T.install_hooks = install_hooks
 end
 
--- == Rendering ==
 do
 local C, R = T.C, T.R
 local mgr, toast = T.mgr, T.toast
@@ -6677,7 +6982,6 @@ local has_draw = (draw ~= nil)
 T.has_d2d = has_d2d
 T.has_draw = has_draw
 
--- == Overlay font cache ==
 local _font_cache = {}
 local _font_name = ""
 
@@ -6787,8 +7091,6 @@ local function hp_gradient_color(ratio)
     end
     return 0xFF000000 + (g_val * 0x100) + r_val
 end
-
--- == Enemy Panel (D2D) ==
 
 local function draw_enemy_panel()
     if not C.enemy_panel or not R.in_game then return end
@@ -6910,8 +7212,6 @@ local function draw_enemy_panel()
     end
 end
 
--- == World-space text pill (shared by spawn/item/level-flow 3D overlays) ==
-
 local BG_ESP = 0x99111118
 local function draw_text_pill(font, text, x, y, text_col, font_size, bg_col)
     if not font or not text then return end
@@ -6928,8 +7228,6 @@ local function draw_text_pill(font, text, x, y, text_col, font_size, bg_col)
         pcall(d2d.text, font, text, x, y, text_col)
     end
 end
-
--- == Toast Rendering ==
 
 
 local function render_toasts()
@@ -6976,8 +7274,6 @@ local function render_toasts()
     end
 end
 
--- == Active-Feature HUD Strip ==
-
 
 
 local function render_hud_strip()
@@ -7018,8 +7314,6 @@ local function render_hud_strip()
     pcall(d2d.fill_rect, x, y + h, w, 1, 0x44444466)
     pcall(d2d.text, hud_font, text, x + pad_x, y + 4, 0xDD88CCFF)
 end
-
--- == Dev Overlay - Debug player info at top-left ==
 
 
 
@@ -7169,14 +7463,18 @@ local function render_dev_overlay()
     end
 end
 
--- == Spawn Point Visualization ==
-
 local spawn_cache = {}
 local spawn_last_scan = 0
 local spawn_font = nil
 
 
 local function scan_spawn_points()
+    if is_supported("spawn_points") then
+        local ok, found = pcall(BACKEND.spawn_points)
+        spawn_cache = ok and found or {}
+        R.spawn_cache = spawn_cache
+        return
+    end
     local results = {}
 
     pcall(function()
@@ -7310,9 +7608,8 @@ local function scan_spawn_points()
     end
 
     spawn_cache = results
+    R.spawn_cache = results
 end
-
--- == Style 1: Cylinder (original) ==
 
 local function render_spawn_cylinder(sp, dist, pp, short)
     local COL_FILL    = 0x5500AAFF
@@ -7365,8 +7662,6 @@ local function render_spawn_cylinder(sp, dist, pp, short)
         draw_text_pill(spawn_font, sp.guid, lx - 20, ly, 0xFFAABBCC, 14, 0x66111118)
     end
 end
-
--- == Style 2: Diamond ==
 
 local function render_spawn_diamond(sp, dist, pp, short)
     local COL_FILL   = 0x7700BBFF
@@ -7423,8 +7718,6 @@ local function render_spawn_diamond(sp, dist, pp, short)
         draw_text_pill(spawn_font, sp.guid, lx - 20, ly, 0xFFAABBCC, 14, 0x66111118)
     end
 end
-
--- == Style 3: Beacon ==
 
 local function render_spawn_beacon(sp, dist, pp, short)
     local COL_LINE_MAIN = 0xAA00CCFF
@@ -7484,8 +7777,6 @@ local function render_spawn_beacon(sp, dist, pp, short)
     end
 end
 
--- == Style 4: Minimal (text-only) ==
-
 local function render_spawn_minimal(sp, dist, pp, short)
     local COL_TEXT = 0xFFFFCC44
     local COL_DIST = 0xFFBBBBBB
@@ -7505,8 +7796,6 @@ local function render_spawn_minimal(sp, dist, pp, short)
         pcall(d2d.text, spawn_font, sp.guid, cx - #sp.guid * 3.5, cy + 12, 0xFFAABBCC)
     end
 end
-
--- == Spawn Marker Dispatcher ==
 
 local function render_enemy_markers_re7()
     if not C.show_spawns then return end
@@ -7577,10 +7866,6 @@ local function render_spawn_markers()
         end)
     end
 end
-
--- == Register D2D rendering ==
-
--- == Damage Numbers (RE7) ==
 
 local dmg_list = {}
 local dmg_coalesce = {}
@@ -7687,8 +7972,6 @@ if has_d2d then
         if C.show_damage and T.render_damage_numbers then pcall(T.render_damage_numbers, true) end
     end)
 end
-
--- == Damage-number fonts, emitters and render ==
 
 local _dmg_font_cache = {}
 local _dmg_font_name = ""
@@ -7882,8 +8165,6 @@ T.dmg_live_count = dmg_live_count
 T.dmg_dbg = dmg_dbg
 T.dmg_hook_label = function() return dmg_hook_label end
 
--- == Item Indicator Rendering ==
-
 local function render_item_indicators()
     if not C.show_items then return end
     local items = R.item_indicators
@@ -7959,7 +8240,6 @@ T.render_item_indicators = render_item_indicators
 
 end
 
--- == UI ==
 do
 local C, R = T.C, T.R
 local mgr, toast = T.mgr, T.toast
@@ -7968,8 +8248,6 @@ local cfg_save, cfg_flush = T.cfg_save, T.cfg_flush
 local vk_name = T.vk_name
 local hp_vals, ppos, pxf, php = T.hp_vals, T.ppos, T.pxf, T.php
 local dist3 = T.dist3
-
--- == UI - Colors ==
 
 local CLR = {
     ON        = 0xFF44FF88,
@@ -8007,8 +8285,6 @@ local function scaled(px)
     return math.floor(px * ui_scale())
 end
 
-
--- == UI - Helpers ==
 
 local function section(text, color)
     imgui.spacing()
@@ -8065,10 +8341,8 @@ local function hp_bar(cur, mx, w)
     imgui.progress_bar(r, {w, 16}, ("%d / %d"):format(cur, mx))
 end
 
--- == UI - Player ==
-
 local SPEED_PRESETS = { {1.0, "1x"}, {1.5, "1.5x"}, {2.0, "2x"}, {2.5, "2.5x"}, {3.0, "3x"} }
-local HAS_WALK_AND_RUN_SPEED = not (IS_RE8 or IS_RE7 or IS_ONIMUSHA)
+local HAS_WALK_AND_RUN_SPEED = not (IS_RE8 or IS_RE7 or IS_RE4 or IS_ONIMUSHA)
 
 local function ui_player_speed()
     for i, preset in ipairs(SPEED_PRESETS) do
@@ -8138,12 +8412,18 @@ local function ui_position()
         return
     end
     if imgui.tree_node("Coordinates##pos_tree") then
-        local ch_x, vx = imgui.drag_float("X##pos", pos.x, 0.5, -99999, 99999, "%.1f")
-        local ch_y, vy = imgui.drag_float("Y##pos", pos.y, 0.5, -99999, 99999, "%.1f")
-        local ch_z, vz = imgui.drag_float("Z##pos", pos.z, 0.5, -99999, 99999, "%.1f")
-        if ch_x or ch_y or ch_z then
-            T.warp_player(ch_x and vx or pos.x, ch_y and vy or pos.y, ch_z and vz or pos.z)
+        local pending = R.coord_edit or {}
+        local editing = false
+        for _, axis in ipairs({ "x", "y", "z" }) do
+            local changed, value = imgui.drag_float(axis:upper() .. "##pos", pending[axis] or pos[axis], 0.5, -99999, 99999, "%.1f")
+            if changed then pending[axis] = value end
+            if imgui.is_item_active() then editing = true end
         end
+        if not editing and next(pending) then
+            T.warp_player(pending.x or pos.x, pending.y or pos.y, pending.z or pos.z)
+            pending = {}
+        end
+        R.coord_edit = pending
         tog("Freeze X", "freeze_x"); imgui.same_line(); tog("Freeze Y", "freeze_y"); imgui.same_line(); tog("Freeze Z", "freeze_z")
         imgui.tree_pop()
     end
@@ -8193,8 +8473,6 @@ local function ui_player()
         ui_perspective()
     end
 end
-
--- == UI - Combat ==
 
 local function ui_damage_numbers()
     section("Damage Numbers", CLR.CAT)
@@ -8290,7 +8568,7 @@ local function ui_enemy_list()
             if e.spawn_id then
                 imgui.text(("SpawnID:  %s"):format(e.spawn_id))
                 imgui.same_line()
-                if imgui.button("Copy##esid_" .. i) then toast("SpawnID: " .. e.spawn_id, 0xFF44FF88) end
+                if imgui.button("Copy##esid_" .. i) then pcall(imgui.set_clipboard, e.spawn_id); toast("SpawnID: " .. e.spawn_id, 0xFF44FF88) end
             end
             imgui.tree_pop()
         end
@@ -8315,7 +8593,7 @@ local function ui_combat()
         tog("Infinite Injector", "inf_injector", nil, nil, "Hemolytic Injector never consumed")
     end
 
-    if feature("enemy_scan") or feature("freeze_enemies") then section("Enemies", CLR.CAT) end
+    if feature("enemy_scan") or feature("freeze_enemies") or feature("kill_all") then section("Enemies", CLR.CAT) end
     if feature("freeze_enemies") then
         tog("Freeze Enemies", "motion_freeze", T.freeze_enemies, "hk_freeze",
             "Stops enemy animation. Merchants and anyone acting in a cutscene keep moving.\nAlways starts off after a restart")
@@ -8323,6 +8601,10 @@ local function ui_combat()
             imgui.same_line()
             imgui.text_colored("paused during cutscene", CLR.ACCENT)
         end
+    end
+    if feature("kill_all") then
+        if imgui.button("Kill All Enemies") then T.kill_all() end
+        if imgui.is_item_hovered() then imgui.set_tooltip("Set every tracked enemy's HP to 0") end
     end
     if feature("enemy_speed") then
         tog("Enemy Speed Override", "enemy_speed_on", nil, nil, "Change enemy walk/run speed")
@@ -8332,8 +8614,6 @@ local function ui_combat()
 
     if feature("damage_numbers") then ui_damage_numbers() end
 end
-
--- == UI - Item Indicator ==
 
 local function ui_item_indicator()
     tog("Show Item Indicators", "show_items")
@@ -8455,8 +8735,6 @@ local function ui_item_indicator()
     end
 end
 
--- == UI - Inventory / Weapons ==
-
 local function ui_inventory()
     if feature("unlock_recipes") or feature("remote_storage") then section("Cheats", CLR.CAT) end
     if feature("unlock_recipes") then tog("Unlock All Recipes", "unlock_recipes", nil, nil, "Show all crafting recipes") end
@@ -8464,6 +8742,7 @@ local function ui_inventory()
         tog("Remote Storage", "remote_storage", nil, "hk_remote_storage", "Open the item box from anywhere")
         if C.remote_storage and imgui.button("Open / Close Item Box") then pcall(T.toggle_remote_storage) end
     end
+    if not feature("item_spawner") then return end
     section("Item Spawner", CLR.CAT)
     if IS_RE7 then imgui.text_colored("Items are added to the item box", CLR.MUTED) end
     if T._itemdb then
@@ -8561,8 +8840,6 @@ local function ui_inventory()
         imgui.text_colored("Item spawner module not loaded", CLR.MUTED)
     end
 end
-
--- == UI - Saves ==
 
 local function find_save_slot(cat, off)
     for _, s in ipairs(R.save_slots) do
@@ -8694,8 +8971,6 @@ local function ui_saves()
     imgui.text_colored("Tip: Always backup saves before overwriting!", CLR.MUTED)
 end
 
--- == Press-to-Bind Scanner ==
-
 local function hk_scanner()
     if not T.hk_listening then return end
     for vk = 0x08, 0xFF do
@@ -8703,6 +8978,7 @@ local function hk_scanner()
            and vk ~= 0x10 and vk ~= 0x11 and vk ~= 0x12 then
             local ok, down = pcall(function() return reframework:is_key_down(vk) end)
             if ok and down then
+                T.mark_key_held(vk)
                 if vk == 0x1B then T.hk_listening = nil
                 else
                     local listen_key = T.hk_listening
@@ -8722,8 +8998,6 @@ local function hk_scanner()
         end
     end
 end
-
--- == UI - Overlays ==
 
 local OVERLAY_FONTS = { "Segoe UI", "Consolas", "Verdana", "Calibri", "Tahoma", "Arial" }
 
@@ -8761,16 +9035,16 @@ local function ui_overlays()
         section("Enemies", CLR.CAT)
         ui_enemy_panel()
     end
-    section("Items", CLR.CAT)
-    ui_item_indicator()
+    if feature("item_indicators") then
+        section("Items", CLR.CAT)
+        ui_item_indicator()
+    end
     section("Display", CLR.CAT)
     tog("Active Cheats HUD", "show_hud", nil, nil, "List the active cheats in the top-right corner")
     tog("Show GUIDs", "show_guid_titles", nil, nil, "Show GUID below enemy/item/spawn labels in 3D overlay and as tree node titles")
     tog("Background Plates", "esp_bg_plates", nil, nil, "Semi-transparent dark plates behind 3D world text for readability")
     ui_overlay_font()
 end
-
--- == UI - Settings ==
 
 local HOTKEYS = {
     { "God Mode", "hk_god", "god_mode" },
@@ -8849,8 +9123,6 @@ local function ui_settings()
     end
     if T.cfg_last_save_err then imgui.text_colored("Last save error: " .. T.cfg_last_save_err, 0xFFFF6666) end
 end
-
--- == UI - Dev (Debug Player + Coordinate Logger) ==
 
 local DEV_POS_FILE = "biorand_trainer/dev_positions.json"
 local dev_positions = {}
@@ -8987,13 +9259,14 @@ local function ui_dev()
                         imgui.text(("Position: %.3f, %.3f, %.3f"):format(sp.x, sp.y, sp.z))
                         imgui.text(("Distance: %.1fm"):format(dist))
                         if sp.spawn_id then imgui.text(("SpawnID:  %s"):format(sp.spawn_id)); imgui.same_line()
-                            if imgui.button("Copy##sid_" .. sp_i) then toast("SpawnID: " .. sp.spawn_id, 0xFF44FF88) end end
+                            if imgui.button("Copy##sid_" .. sp_i) then pcall(imgui.set_clipboard, sp.spawn_id); toast("SpawnID: " .. sp.spawn_id, 0xFF44FF88) end end
                         if sp.guid then imgui.text(("GUID:     %s"):format(sp.guid)); imgui.same_line()
                             if imgui.button("Copy##guid_" .. sp_i) then pcall(function() imgui.set_clipboard(sp.guid) end); toast("GUID: " .. sp.guid, 0xFF44FF88) end end
                         if sp.go_addr then imgui.text(("Path:     %s"):format(sp.go_addr)); imgui.same_line()
                             if imgui.button("Copy##path_" .. sp_i) then pcall(function() imgui.set_clipboard(sp.go_addr) end); toast("Path: " .. sp.go_addr, 0xFF44FF88) end end
                         if imgui.button("Copy Position##pos_" .. sp_i) then
                             local pos_str = string.format("%.3f, %.3f, %.3f", sp.x, sp.y, sp.z)
+                            pcall(imgui.set_clipboard, pos_str)
                             toast("Pos: " .. pos_str, 0xFF44FF88)
                         end
                         imgui.tree_pop()
@@ -9074,8 +9347,6 @@ local function ui_dev()
 
     if feature("object_editor") then ui_object_editor() end
 end
-
--- == UI - Tools (Item Spawner, Perspective, Costume, Difficulty) ==
 
 local ui_cache = {}
 
@@ -9388,8 +9659,6 @@ local function ui_world()
     if feature("challenges") then world_challenges() end
 end
 
--- == Export ==
-
 T.ui_player = ui_player
 T.ui_combat = ui_combat
 T.ui_inventory = ui_inventory
@@ -9400,8 +9669,6 @@ T.ui_world = ui_world
 T.ui_dev = ui_dev
 T.hk_scanner = hk_scanner
 end
-
--- == FRAME LOOP ==
 
 function T.refresh_screen_size()
     local view = sdk.call_native_func(_sm_singleton, _sm_td, "get_MainView")
@@ -9495,8 +9762,6 @@ re.on_frame(function()
     if not T.has_d2d and T.has_draw and T.draw_enemy_panel then pcall(T.draw_enemy_panel) end
 end)
 
--- == CLEANUP ==
-
 re.on_script_reset(function()
     if C.god_mode and T.god_off then pcall(T.god_off) end
     if (C.inf_ammo or C.inf_melee) and T.arsenal_off then pcall(T.arsenal_off) end
@@ -9520,15 +9785,13 @@ if re.on_pre_application_quit then
     end)
 end
 
--- == MAIN UI - Floating Window + Tab Bar ==
-
 do
     local trainer_visible = true
 
     local TABS = {
         { name = "Player",    draw = "ui_player" },
         { name = "Combat",    draw = "ui_combat" },
-        { name = "Inventory", draw = "ui_inventory" },
+        { name = "Inventory", draw = "ui_inventory", requires = "inventory" },
         { name = "Overlays",  draw = "ui_overlays" },
         { name = "Saves",     draw = "ui_saves", requires = "save_slots" },
         { name = "World",     draw = "ui_world" },

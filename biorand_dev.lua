@@ -1,19 +1,15 @@
-﻿-- BioRand dev tools for REFramework: object explorer, overlays and the
--- RE8 enemy-placement capture tool. Supports RE9, RE8, RE7, RE3, Onimusha.
-
----@diagnostic disable: lowercase-global
+﻿---@diagnostic disable: lowercase-global
 
 local GAME = reframework:get_game_name()
 local IS_RE7 = (GAME == "re7")
 local IS_RE8 = (GAME == "re8")
 local IS_RE9 = (GAME == "re9")
--- Global, not local: the main chunk is at Lua's 200-local limit.
 IS_ONIMUSHA = (GAME == "onimusha_wots")
 IS_RE3 = (GAME == "re3")
+IS_RE4 = (GAME == "re4")
 BIORAND_D2D_CONFIRMED = false
 
 local LOG_PREFIX = "[BioRandObjectExplorer] "
-local CFG_FILE = "biorand_object_explorer.json"
 local component_cache = {}
 
 local cfg = {
@@ -56,6 +52,14 @@ local cfg = {
     evlog_area_zones = true,
     evlog_combat = true,
     evlog_filter = "",
+    skip_boot_logos = true,
+    re4_show_spawn_controllers = true,
+    re4_show_markers = true,
+    re4_capture_hotkeys = true,
+    re4_capture_enemy_key = 0x48,
+    re4_capture_small_enemy_key = 0x4A,
+    re4_capture_gimmick_key = 0x47,
+    re4_block_flag_c2e15c16 = true,
 }
 
 local PERSIST_KEYS = {}
@@ -64,6 +68,7 @@ for key, _ in pairs(cfg) do
 end
 
 local state = {
+    cfg_file = "biorand_object_explorer.json",
     items = {},
     levelflows = {},
     enemy_spawn_zones = {},
@@ -163,7 +168,30 @@ local state = {
     },
 }
 
--- == Onimusha data layer ==
+local imgui = setmetatable({}, {
+    __index = function(proxy, name)
+        local raw = _G.imgui
+        local fn = raw and raw[name]
+        if type(fn) ~= "function" or type(name) ~= "string" then
+            return fn
+        end
+        if not (name:find("^input_") or name:find("^drag_") or name:find("^slider_")) then
+            rawset(proxy, name, fn)
+            return fn
+        end
+        local wrapped = function(...)
+            local results = table.pack(fn(...))
+            local ok, active = pcall(raw.is_item_active)
+            if ok and active then
+                _G.biorand_text_input_until = os.clock() + 0.5
+            end
+            return table.unpack(results, 1, results.n)
+        end
+        rawset(proxy, name, wrapped)
+        return wrapped
+    end,
+})
+
 if IS_ONIMUSHA then
 
 local OT_PLAYER = 0
@@ -256,7 +284,6 @@ local function om_area_stage()
     return a, s
 end
 
--- == Wrapper cache ==
 local om_cache = {
     map = {}, player = nil, dirty = true, player_dirty = true,
     map_built_at = nil, live_count = 0, area = nil, stage = nil,
@@ -364,7 +391,6 @@ local function om_observer_pos()
     return pl and pl.obj and om_pos_of(pl.obj) or nil
 end
 
--- == Objects tab: produce state.items ==
 local function om_refresh_objects()
     om_cache_ensure(true)
     local observer = om_observer_pos()
@@ -411,7 +437,6 @@ local function om_refresh_objects()
     state.t_objects_ms = 0
 end
 
--- == Holder identity ==
 local function om_guid_text(g)
     if not g then return nil end
     local ok, s = pcall(function() return g:call("ToString()") end)
@@ -438,7 +463,6 @@ local function om_enemy_identity(e)
     return syn
 end
 
--- == Enemy spawn overlay ==
 local function om_refresh_enemy_spawn_overlay()
     om_cache_ensure(false)
     local observer = om_observer_pos()
@@ -499,7 +523,6 @@ local function om_refresh_enemy_spawn_overlay()
     state.enemy_spawn_last_scan = os.clock()
 end
 
--- == Player status overlay: produce state.player_status ==
 local function om_refresh_player_status()
     local now = os.clock()
     if not (om_cache.player and om_cache.player.obj)
@@ -526,7 +549,6 @@ local function om_refresh_player_status()
     state.player_status = ps
 end
 
--- == Window size via imgui.get_display_size ==
 local function om_get_window_size()
     local ok, s = pcall(function() return imgui.get_display_size() end)
     if ok and s and s.x and s.x > 0 then
@@ -542,7 +564,6 @@ om_refresh_player_status_fn = om_refresh_player_status
 
 end
 
--- == RE3 data layer ==
 if IS_RE3 then
 
 local function r3_to_int(v)
@@ -695,7 +716,6 @@ local function r3_observer()
     return nil
 end
 
--- == Player status HUD producer ==
 r3_refresh_player_status_fn = function()
     local go, xf = state.get_r3_player()
     local ps = { player_name = "?", hp = nil, max_hp = nil, position = nil,
@@ -714,7 +734,6 @@ r3_refresh_player_status_fn = function()
     state.player_status = ps
 end
 
--- == Enemy spawn overlay producer (live offline.EnemyController entities) ==
 r3_refresh_enemy_spawn_overlay_fn = function()
     local now = os.clock()
     local observer = r3_observer()
@@ -790,7 +809,6 @@ r3_refresh_enemy_spawn_overlay_fn = function()
     state.enemy_spawn_last_scan = now
 end
 
--- == Level flow producer (ScenarioSequenceManager = RE3R's flow equivalent) ==
 r3_refresh_level_flows_fn = function()
     local now = os.clock()
     local items = {}
@@ -1000,7 +1018,7 @@ local function cfg_load()
 
     local data = nil
     local ok, err = pcall(function()
-        data = json.load_file(CFG_FILE)
+        data = json.load_file(state.cfg_file)
     end)
     if not ok then
         log_warn("Config load failed: " .. tostring(err))
@@ -1037,7 +1055,7 @@ local function cfg_save()
         data[key] = cfg[key]
     end
 
-    local ok, err = pcall(json.dump_file, CFG_FILE, data)
+    local ok, err = pcall(json.dump_file, state.cfg_file, data)
     if not ok then
         log_warn("Config save failed: " .. tostring(err))
     end
@@ -1073,11 +1091,15 @@ local function is_key_down(vk)
     return ok and down
 end
 
+state.text_input_busy = function()
+    return os.clock() < (_G.biorand_text_input_until or 0)
+end
+
 local function key_just_pressed(name, vk)
     local down = is_key_down(vk)
     local was_down = state.key_down[name] == true
     state.key_down[name] = down
-    return down and not was_down
+    return down and not was_down and not state.text_input_busy()
 end
 
 local function any_key_just_pressed(name, keys)
@@ -1091,7 +1113,7 @@ local function any_key_just_pressed(name, keys)
 
     local was_down = state.key_down[name] == true
     state.key_down[name] = down
-    return down and not was_down
+    return down and not was_down and not state.text_input_busy()
 end
 
 local function vec_add(a, b)
@@ -1371,6 +1393,13 @@ local function get_observer_position()
     elseif IS_RE3 then
         pcall(function()
             local _, xf = state.get_r3_player()
+            if xf then
+                position = get_transform_position(xf)
+            end
+        end)
+    elseif IS_RE4 then
+        pcall(function()
+            local _, xf = state.get_re4_player()
             if xf then
                 position = get_transform_position(xf)
             end
@@ -2490,6 +2519,10 @@ local function refresh_enemy_spawn_overlay()
         r3_refresh_enemy_spawn_overlay_fn()
         return
     end
+    if IS_RE4 then
+        state.re4_refresh_enemy_spawn_overlay()
+        return
+    end
 
     local now = os.clock()
     local scene = get_scene()
@@ -2829,6 +2862,25 @@ local function classify_object(name, component_names)
                 include = true
                 kind = kind or "Interact"
             end
+        elseif IS_RE4 then
+            if component_name == "chainsaw.DropItem" then
+                include = true
+                kind = "DropItem"
+            elseif component_name == "chainsaw.CharacterSpawnController" then
+                include = true
+                kind = kind or "SpawnController"
+            elseif component_name:match("^chainsaw%.Ch%w+SpawnParam") or component_name == "chainsaw.EnemySpawnParam" then
+                include = true
+                kind = kind or "EnemySpawn"
+            elseif component_name == "chainsaw.GimmickCore" then
+                include = true
+                kind = kind or "Gimmick"
+            elseif component_name:match("^chainsaw%.Gm") then
+                include = true
+                if kind ~= "DropItem" then
+                    kind = component_name:sub(10)
+                end
+            end
         elseif IS_RE8 then
             if component_name == "app.ItemGetConfigure" or component_name == "app.InteractItemGet" then
                 include = true
@@ -2960,8 +3012,19 @@ local function build_entry(go, xf, observer_position, options)
     end)
 
     local component_names = get_component_names(go)
-    for _, hint in ipairs(options.component_hints or {}) do
-        component_names[#component_names + 1] = hint
+    if options.component_hints and #options.component_hints > 0 then
+        local merged, present = {}, {}
+        for _, name in ipairs(component_names) do
+            merged[#merged + 1] = name
+            present[name] = true
+        end
+        for _, hint in ipairs(options.component_hints) do
+            if not present[hint] then
+                merged[#merged + 1] = hint
+                present[hint] = true
+            end
+        end
+        component_names = merged
     end
     local include, kind = classify_object(object_name, component_names)
     local component_blob = table.concat(component_names, " ")
@@ -3017,7 +3080,51 @@ local function build_entry(go, xf, observer_position, options)
     return entry
 end
 
+state.re4_append_components = function(items, seen, observer_position, type_name, source)
+    local scene = get_scene()
+    local runtime_type = sdk.typeof(type_name)
+    if not scene or not runtime_type then
+        return
+    end
+    local components = nil
+    pcall(function()
+        components = scene:call("findComponents(System.Type)", runtime_type)
+    end)
+    if not components then
+        return
+    end
+    local count = 0
+    pcall(function()
+        count = components:get_size() or 0
+    end)
+    for i = 0, math.min(count - 1, 1000) do
+        pcall(function()
+            local go = components:get_element(i):call("get_GameObject")
+            if not go then
+                return
+            end
+            local address = go:get_address()
+            if seen[address] then
+                return
+            end
+            local entry = build_entry(go, go:call("get_Transform"), observer_position, {
+                force_include = true,
+                component_hints = { type_name },
+                source = source,
+            })
+            if entry then
+                seen[address] = true
+                items[#items + 1] = entry
+            end
+        end)
+    end
+end
+
 local function append_item_entries(items, seen, observer_position)
+    if IS_RE4 then
+        state.re4_append_components(items, seen, observer_position, "chainsaw.DropItem", "DropItem")
+        return
+    end
     if IS_RE8 or IS_RE7 then
         return
     end
@@ -3192,6 +3299,10 @@ end
 local function append_gimmick_entries(items, seen, observer_position)
     if IS_RE8 then
         state.re8_spawn_owners = state.collect_re8_spawn_owners()
+    end
+    if IS_RE4 then
+        state.re4_append_components(items, seen, observer_position, "chainsaw.GimmickCore", "GimmickCore")
+        return
     end
     if IS_RE8 or IS_RE7 then
         return
@@ -3748,6 +3859,10 @@ local function refresh_level_flows()
         r3_refresh_level_flows_fn()
         return
     end
+    if IS_RE4 then
+        state.re4_refresh_flag_history()
+        return
+    end
 
     local now = os.clock()
     local scene = get_scene()
@@ -4302,6 +4417,15 @@ local function copy_player_transform()
     elseif IS_RE3 then
         pcall(function()
             local _, xf = state.get_r3_player()
+            if not xf then
+                return
+            end
+            position = xf:call("get_Position")
+            euler = xf:call("get_LocalEulerAngle")
+        end)
+    elseif IS_RE4 then
+        pcall(function()
+            local _, xf = state.get_re4_player()
             if not xf then
                 return
             end
@@ -5312,7 +5436,12 @@ local function draw_selected_gizmo(entry)
 end
 
 local function draw_object_table()
-    imgui.text(string.format("Results: %d", #state.items))
+    local row_cap = 200
+    if #state.items > row_cap then
+        imgui.text(string.format("Results: %d (table shows the nearest %d)", #state.items, row_cap))
+    else
+        imgui.text(string.format("Results: %d", #state.items))
+    end
     imgui.same_line()
     if imgui.button("Refresh##bio_objects") then
         state.force_refresh = true
@@ -5333,7 +5462,8 @@ local function draw_object_table()
         imgui.table_setup_column("Z", 16, 72, 0)
         imgui.table_headers_row()
 
-        for _, item in ipairs(state.items) do
+        for row_index, item in ipairs(state.items) do
+            if row_index > row_cap then break end
             imgui.table_next_row()
 
             imgui.table_next_column()
@@ -5473,6 +5603,15 @@ local function draw_selected_editor()
                     state.force_refresh = true
                 end
             end)
+        end
+
+        if IS_RE4 and state.re4_gimmick_csv_line then
+            local csv_line = state.re4_gimmick_csv_line(position, pitch, yaw, roll)
+            imgui.input_text("Gimmick CSV##selected_re4_csv", csv_line, 0)
+            imgui.same_line()
+            if imgui.button("Copy##selected_re4_csv_copy") then
+                copy_to_clipboard(csv_line)
+            end
         end
     end
 
@@ -5730,8 +5869,6 @@ local function draw_key_shortcuts_overlay()
     end
 end
 
--- == Enemy 3D ESP rendering and utilities ==
-
 local esp_font_main = nil
 local esp_font_sm = nil
 
@@ -5796,7 +5933,7 @@ local function world_to_screen(world_pos)
     if IS_RE7 then return state.re7_world_to_screen(world_pos) end
 
     local sp
-    if IS_RE8 or IS_RE3 then
+    if IS_RE8 or IS_RE3 or IS_RE4 then
         if not draw or not draw.world_to_screen then return nil end
         local ok, result = pcall(draw.world_to_screen, world_pos)
         if not ok then return nil end
@@ -5916,6 +6053,7 @@ local function draw_enemy_esp()
 
     local font_main_size = 22
     local font_sm_size = 20
+    local esp_placed = {}
 
     for _, item in ipairs(items) do
         if not item.position then goto esp_next end
@@ -5940,8 +6078,8 @@ local function draw_enemy_esp()
                 local col_line = 0x8800CCFF
 
                 pcall(d2d.fill_rect, cx_bot - radius, cy_bot - 1, radius * 2, 2, col_border)
-                pcall(d2d.fill_rect, cx_bot - radius, cy_top, 2, cyl_h, col_line)
-                pcall(d2d.fill_rect, cx_bot + radius - 2, cy_top, 2, cyl_h, col_line)
+                pcall(d2d.line, cx_bot - radius, cy_bot, cx_top - radius, cy_top, 2.0, col_line)
+                pcall(d2d.line, cx_bot + radius, cy_bot, cx_top + radius, cy_top, 2.0, col_line)
                 pcall(d2d.fill_rect, cx_top - radius, cy_top - 1, radius * 2, 2, col_border)
             end
         end
@@ -6007,7 +6145,28 @@ local function draw_enemy_esp()
             end
         end
 
+        local block_w = bar_w + 60
+        for _, el in ipairs(elements) do
+            if el.text then
+                block_w = math.max(block_w, est_text_w(el.text, font_main_size) + 10)
+            end
+        end
         local current_y = cy - total_height - 10
+        for _ = 1, 8 do
+            local blocker = nil
+            for _, b in ipairs(esp_placed) do
+                if math.abs(b.cx - cx) * 2 < (b.w + block_w) and current_y < b.y + b.h and b.y < current_y + total_height then
+                    blocker = b
+                    break
+                end
+            end
+            if not blocker then break end
+            current_y = blocker.y - total_height - 4
+        end
+        esp_placed[#esp_placed + 1] = { cx = cx, y = current_y, w = block_w, h = total_height }
+        if current_y + total_height + 10 < cy - 1 then
+            pcall(d2d.line, cx, cy, cx, current_y + total_height, 1.0, set_alpha(esp_color, 0.6))
+        end
 
         for _, el in ipairs(elements) do
             if el.type == "spawner" then
@@ -6079,6 +6238,24 @@ local function draw_object_overlay()
     local col_marker = 0xFF44CCFF
     local col_text = 0xFFDDF4FF
     local drawn = 0
+    local placed = {}
+    local function free_label_y(x, y, w)
+        for _ = 1, 8 do
+            local hit = false
+            for _, box in ipairs(placed) do
+                if x < box.x + box.w and x + w > box.x and y < box.y + 20 and y + 20 > box.y then
+                    hit = true
+                    break
+                end
+            end
+            if not hit then
+                break
+            end
+            y = y + 20
+        end
+        placed[#placed + 1] = { x = x, y = y, w = w }
+        return y
+    end
 
     for _, item in ipairs(items) do
         if drawn >= OBJECT_OVERLAY_MAX_MARKERS then
@@ -6087,7 +6264,7 @@ local function draw_object_overlay()
 
         local dist = distance({ x = item.x, y = item.y, z = item.z }, cam_pos) or (item.distance or 0)
         if dist <= range then
-            local wpos = Vector3f.new(item.x, item.y + 0.3, item.z)
+            local wpos = Vector3f.new(item.x, item.y, item.z)
             if is_in_front_of_camera(wpos, cam_pos, cam_fwd) then
                 local sp = world_to_screen(wpos)
                 if sp then
@@ -6097,7 +6274,8 @@ local function draw_object_overlay()
 
                     local label = string.format("%s [%s] %.0fm", item.name or "?", item.kind or "Object", dist)
                     local tw = est_text_w_sm(label, 16)
-                    draw_text_pill(fnt, label, cx - tw / 2, cy + 6, col_text, 16, 0x88111118)
+                    local lx = cx - tw / 2
+                    draw_text_pill(fnt, label, lx, free_label_y(lx, cy + 6, tw), col_text, 16, 0x88111118)
                     drawn = drawn + 1
                 end
             end
@@ -6326,8 +6504,6 @@ draw_enemy_spawn_points_overlay = function()
 end
 end
 
--- == BioRand enemy-placement capture (RE8 only) ==
-
 state.capture_enemy_keys = {
     "lycan_base", "lycan", "lycan_armor", "lycan_archer", "moroaica", "hauler", "samca", "varcolac",
     "varcolac_legendary", "soldat_eins", "soldat_zwei", "soldat_panzer", "soldat_panzer_armored",
@@ -6473,6 +6649,13 @@ state.dev_get_player_pos_rot = function()
             position = xf:call("get_Position")
             euler = xf:call("get_LocalEulerAngle")
         end)
+    elseif IS_RE4 then
+        pcall(function()
+            local _, xf = state.get_re4_player()
+            if not xf then return end
+            position = xf:call("get_Position")
+            euler = xf:call("get_LocalEulerAngle")
+        end)
     else
         pcall(function()
             local character_manager = sdk.get_managed_singleton("app.CharacterManager")
@@ -6527,8 +6710,13 @@ state.dev_positions_warp = function(entry)
             show_status_message("Warp failed")
             return false
         end
-    elseif IS_RE3 then
-        local go, xf = state.get_r3_player()
+    elseif IS_RE3 or IS_RE4 then
+        local go, xf
+        if IS_RE4 then
+            go, xf = state.get_re4_player()
+        else
+            go, xf = state.get_r3_player()
+        end
         if not xf then
             show_status_message("Warp failed: no player")
             return false
@@ -7431,8 +7619,6 @@ state.capture_append_csv = function(line, guid)
     return true, "appended"
 end
 
--- == Saved-row editing, keyed by Guid ==
-
 state.capture_csv_path = "enemySpawnSets.csv"
 
 state.capture_csv_split = function(line)
@@ -8299,7 +8485,6 @@ state.dev_tab_capture = function()
         tostring(context.chapter_folder or "?"),
         context.scene_dir ~= "" and context.scene_dir or "?"), 0xFFAAAAAA)
 
-    -- == 1. Capture status ==
     imgui.separator()
     if spawn then
         imgui.text_colored(string.format("SPAWN captured: %s  yaw %.1f",
@@ -8336,7 +8521,6 @@ state.dev_tab_capture = function()
         end
     end
 
-    -- == 2/3/4. Placement (create or edit - exactly one surface) ==
     imgui.separator()
     if editing_row then
         imgui.text_colored(string.format("Editing row: %s",
@@ -8348,13 +8532,11 @@ state.dev_tab_capture = function()
         pcall(state.capture_create_form)
     end
 
-    -- == 5. Saved rows ==
     imgui.separator()
     imgui.text_colored("Written to reframework/data/enemySpawnSets.csv - edits and deletes below "
         .. "rewrite that file in place (a .bak copy is kept).", 0xFFAAAAAA)
     pcall(state.capture_rows_panel)
 
-    -- == 6. Settings ==
     imgui.separator()
     if imgui.tree_node("Capture settings##bio_cap_settings") then
         pcall(state.dev_capture_settings)
@@ -8625,7 +8807,7 @@ local function draw_levelflow_overlay()
     end
     local header_font = get_overlay_font(18, true)
     local value_font = get_overlay_font(18, false)
-    local title = IS_RE8 and "Flow State" or "Active LevelFlows"
+    local title = IS_RE8 and "Flow State" or (IS_RE4 and "Flag History" or "Active LevelFlows")
 
     if d2d and header_font and value_font then
         pcall(render_levelflow_overlay, layout, d2d.fill_rect,
@@ -8786,6 +8968,24 @@ state.refresh_player_status = function()
         r3_refresh_player_status_fn()
         return
     end
+    if IS_RE4 then
+        local evlog_wants_status = cfg.evlog_enabled and (cfg.evlog_area_zones or cfg.evlog_combat)
+        if not cfg.show_player_status_overlay and not evlog_wants_status then
+            return
+        end
+        if not state.player_status_force_refresh
+            and (os.clock() - state.player_status_last_scan) < LEVELFLOW_SCAN_INTERVAL then
+            return
+        end
+        state.player_status_force_refresh = false
+        state.player_status_last_scan = os.clock()
+        state.re4_refresh_player_status()
+        local status = state.player_status
+        if cfg.evlog_enabled and status and status.hp ~= nil then
+            pcall(state.evlog.note_player_status, status.hp, status.max_hp, nil, status.area_text)
+        end
+        return
+    end
     local overlay_on = cfg.show_player_status_overlay
     local evlog_wants_status = cfg.evlog_enabled and (cfg.evlog_area_zones or cfg.evlog_combat)
     if not IS_RE8 or not (overlay_on or evlog_wants_status) then
@@ -8907,7 +9107,7 @@ state.refresh_player_status = function()
 end
 
 state.draw_player_status_overlay = function()
-    if (not IS_RE8 and not IS_ONIMUSHA and not IS_RE3) or not cfg.show_player_status_overlay then
+    if (not IS_RE8 and not IS_ONIMUSHA and not IS_RE3 and not IS_RE4) or not cfg.show_player_status_overlay then
         return
     end
 
@@ -8939,9 +9139,13 @@ state.draw_player_status_overlay = function()
         { label = "Player", value = status.player_name or "-", color = white },
         { label = "HP", value = hp_text, color = hp_color },
         { label = "Area", value = status.area_text or "-", color = white },
-        { label = IS_ONIMUSHA and "Stage" or "Chapter", value = status.chapter_name or "-", color = white },
+        { label = (IS_ONIMUSHA or IS_RE4) and "Stage" or "Chapter", value = status.chapter_name or "-", color = white },
         { label = "Pos", value = pos_text, color = white },
     }
+    if status.rotation_text then
+        rows[#rows + 1] = { label = "Euler", value = status.rotation_text, color = white }
+        height = height + 26
+    end
 
     if status.mesh_count then
         local now_sec = os.time()
@@ -9442,6 +9646,8 @@ state.dev_tab_objects = function()
         end
         if IS_RE8 then
             imgui.text_colored("Filter examples: app.ItemGetConfigure, app.InteractDoor, via.render.Mesh", 0xFFAAAAAA)
+        elseif IS_RE4 then
+            imgui.text_colored("Filter examples: chainsaw.DropItem, chainsaw.GmBase, via.render.Mesh", 0xFFAAAAAA)
         else
             imgui.text_colored("Filter examples: app.ItemCore, app.GimmickCore, via.render.Mesh", 0xFFAAAAAA)
         end
@@ -9509,7 +9715,6 @@ state.dev_tab_objects = function()
     end
 end
 
--- == Event Logger ==
 do
     state.evlog.fmt_hp = function(v)
         if v == nil then
@@ -9746,7 +9951,6 @@ do
         state.evlog.enemy_map = {}
     end
 
-    -- == Same filter as the Level Flow overlay, e.g. ==
     state.evlog.active_flows_text = function(items)
         local parts = {}
         for _, item in ipairs(items or {}) do
@@ -10924,7 +11128,11 @@ do
     }
 
     state.dev_tab_events = function()
-        if not IS_RE8 then
+        if IS_RE4 then
+            imgui.text_colored(
+                "RE4R logs scenario flags (Flow), stage changes (Area/Zones) and player HP changes and death (Combat).",
+                0xFFAAAAAA)
+        elseif not IS_RE8 then
             imgui.text_colored(
                 "Only save/load hooks are active on RE7/RE9; inventory, flow, area and combat logging are RE8-only.",
                 0xFFAAAAAA)
@@ -10935,24 +11143,28 @@ do
             cfg_save()
         end
 
-        local pk_changed, pk = imgui.checkbox("Pickups", cfg.evlog_pickups)
-        if pk_changed then
-            cfg.evlog_pickups = pk
-            cfg_save()
+        if not IS_RE4 then
+            local pk_changed, pk = imgui.checkbox("Pickups", cfg.evlog_pickups)
+            if pk_changed then
+                cfg.evlog_pickups = pk
+                cfg_save()
+            end
+            imgui.same_line()
         end
-        imgui.same_line()
         local fl_changed, fl = imgui.checkbox("Flow", cfg.evlog_flow)
         if fl_changed then
             cfg.evlog_flow = fl
             cfg_save()
         end
         imgui.same_line()
-        local sv_changed, sv = imgui.checkbox("Save/Load", cfg.evlog_save_load)
-        if sv_changed then
-            cfg.evlog_save_load = sv
-            cfg_save()
+        if not IS_RE4 then
+            local sv_changed, sv = imgui.checkbox("Save/Load", cfg.evlog_save_load)
+            if sv_changed then
+                cfg.evlog_save_load = sv
+                cfg_save()
+            end
+            imgui.same_line()
         end
-        imgui.same_line()
         local az_changed, az = imgui.checkbox("Area/Zones", cfg.evlog_area_zones)
         if az_changed then
             cfg.evlog_area_zones = az
@@ -10968,8 +11180,12 @@ do
         end
 
         imgui.text_colored("Log file: reframework/data/" .. state.evlog.log_path, 0xFFAAAAAA)
-        imgui.text_colored(string.format("Total events: %d | Pickups: %d",
-            state.evlog.seq, state.evlog.pickup_seq), 0xFFAAAAAA)
+        if IS_RE4 then
+            imgui.text_colored(string.format("Total events: %d", state.evlog.seq), 0xFFAAAAAA)
+        else
+            imgui.text_colored(string.format("Total events: %d | Pickups: %d",
+                state.evlog.seq, state.evlog.pickup_seq), 0xFFAAAAAA)
+        end
 
         if imgui.tree_node("Hooks Status") then
             local names = {}
@@ -11053,6 +11269,12 @@ re.on_frame(function()
     maybe_refresh_enemy_spawn_overlay()
     state.refresh_player_status()
     pcall(state.evlog.tick)
+    if IS_RE4 then
+        pcall(state.re4_tick)
+    end
+    if cfg.skip_boot_logos and state.boot_skip_tick then
+        pcall(state.boot_skip_tick)
+    end
     if IS_RE7 and cfg.show_chapter_overlay
         and (os.clock() - (state.re7_chapter_last_scan or 0)) >= 0.5 then
         state.re7_chapter_last_scan = os.clock()
@@ -11064,7 +11286,6 @@ re.on_frame(function()
     pcall(state.capture_rows_maybe_flush)
 end)
 
--- == Graphing tab: Item Guid Capture (RE8) ==
 state.graph = {
     items = {},
     last_scan = 0,
@@ -11324,8 +11545,6 @@ state.dev_tab_graphing = function()
 end
 
 
--- == Single tabbed dev window ==
-
 state.dev_capture_settings = function()
     local capture_changed, capture_value = imgui.checkbox("Show captured placement points (world map)",
         cfg.show_spawn_capture_overlay)
@@ -11411,6 +11630,842 @@ state.dev_capture_settings = function()
     end
 end
 
+if IS_RE4 then
+(function()
+    local PATHS = {
+        enemies_json = "biorand/enemies.json",
+        enemies_csv = "biorand/enemies.csv",
+        gimmicks_json = "biorand/gimmicks.json",
+        gimmicks_csv = "biorand/gimmicks.csv",
+    }
+    local BLOCKED_FLAG = "c2e15c16-a5c1-4518-89d6-be06ad113b16"
+    local FLAG_HISTORY_LIMIT = 200
+    local FLAG_OVERLAY_ROWS = 6
+    local SPAWN_SCAN_INTERVAL = 2.0
+    local MARKER_RELOAD_INTERVAL = 2.0
+    local MARKER_RANGE = 50
+    local SPAWN_CONTROLLER_RANGE = 25
+    local SPAWN_CONTROLLER_TEXT_RANGE = 10
+
+    local ENEMY_CSV_COLUMNS = {
+        { "Campaign", "%s" }, { "Guid", "%s" }, { "Chapter", "%d" }, { "Description", "%s" },
+        { "Stage", "%d" }, { "X", "%.2f" }, { "Y", "%.2f" }, { "Z", "%.2f" },
+        { "Pitch", "%.2f" }, { "Yaw", "%.2f" }, { "Roll", "%.2f" }, { "Condition", "%s" },
+        { "SkipCondition", "%s" }, { "MiniBoss", "%s" }, { "Events", "%s" }, { "Tags", "%s" },
+        { "Include", "%s" }, { "Exclude", "%s" },
+    }
+    local GIMMICK_CSV_COLUMNS = {
+        { "Campaign", "%s" }, { "Chapter", "%d" }, { "Guid", "%s" }, { "Kind", "%s" },
+        { "Stage", "%d" }, { "X", "%.2f" }, { "Y", "%.2f" }, { "Z", "%.2f" },
+        { "Pitch", "%.2f" }, { "Yaw", "%.2f" }, { "Roll", "%.2f" }, { "Condition", "%s" },
+        { "Events", "%s" }, { "Tags", "%s" }, { "Param1", "%s" },
+    }
+    local SPAWN_PARAM_TYPES = {
+        "chainsaw.Ch1c0SpawnParamCommon", "chainsaw.Ch1c0z0SpawnParam", "chainsaw.Ch1c0z1SpawnParam",
+        "chainsaw.Ch1c0z2SpawnParam", "chainsaw.Ch1c8z0SpawnParam", "chainsaw.Ch1d0z0SpawnParam",
+        "chainsaw.Ch1d1z1SpawnParam", "chainsaw.Ch1d2z0SpawnParam", "chainsaw.Ch1d3z0SpawnParam",
+        "chainsaw.Ch1d4z0SpawnParam", "chainsaw.Ch1d6z0SpawnParam", "chainsaw.Ch1e0z0SpawnParam",
+        "chainsaw.Ch1f0z0SpawnParam", "chainsaw.Ch1f1z0SpawnParam", "chainsaw.Ch1f2z0SpawnParam",
+        "chainsaw.Ch1f4z1SpawnParam", "chainsaw.Ch1f5z1SpawnParam", "chainsaw.Ch1f6z0SpawnParam",
+        "chainsaw.Ch1f7z0SpawnParam", "chainsaw.Ch1f8z0SpawnParam", "chainsaw.Ch1fcz0SpawnParam",
+        "chainsaw.Ch1fdz0SpawnParam", "chainsaw.Ch1b5z1SpawnParam", "chainsaw.Ch1b7z0SpawnParam",
+        "chainsaw.Ch2a1z0SpawnParam", "chainsaw.Ch2a3z0SpawnParam", "chainsaw.Ch2a3z1SpawnParam",
+        "chainsaw.Ch2a7z0SpawnParam", "chainsaw.Ch2b0z0SpawnParam", "chainsaw.Ch2b1z0SpawnParam",
+        "chainsaw.Ch2bd00SpawnParam", "chainsaw.Ch4d7z0SpawnParam", "chainsaw.Ch4f9z0SpawnParam",
+        "chainsaw.Ch4faz0SpawnParam", "chainsaw.Ch4faz1SpawnParam", "chainsaw.Ch4fbz0SpawnParam",
+        "chainsaw.Ch4fez0SpawnParam", "chainsaw.Ch7k0z0SpawnParam", "chainsaw.Ch8g0z0SpawnParam",
+        "chainsaw.Ch8g1z0SpawnParam", "chainsaw.Ch8g2z0SpawnParam", "chainsaw.Ch8g3z0SpawnParam",
+        "chainsaw.Ch8g4z0SpawnParam", "chainsaw.Ch8g5z0SpawnParam", "chainsaw.Ch8g9z0SpawnParam",
+        "chainsaw.Ch8gaz0SpawnParam", "chainsaw.Ch1c0z0SpawnParam_AO", "chainsaw.Ch1c0z0SpawnParam_AO_G",
+        "chainsaw.Ch1c0z2SpawnParam_AO",
+    }
+    local ENEMY_LIST_SOURCES = {
+        { kind = "call", name = "get_EnemyContextList" },
+        { kind = "call", name = "get_EnemyContextListFast" },
+        { kind = "field", name = "_EnemyContextList" },
+        { kind = "field", name = "_EnemyContextRefList" },
+    }
+
+    local r4 = {
+        flag_history = {},
+        flag_seq = 0,
+        flag_hook_installed = false,
+        guid_td = sdk.find_type_definition("System.Guid"),
+        method_cache = {},
+        enum_cache = {},
+        spawn_rts = nil,
+        spawn_points = {},
+        spawn_last_scan = -SPAWN_SCAN_INTERVAL,
+        enemy_source = nil,
+        enemy_source_probed = false,
+        markers = { enemies = {}, gimmicks = {} },
+        markers_loaded_at = -MARKER_RELOAD_INTERVAL,
+        keys_down = {},
+        spawn_controller_rt = sdk.typeof("chainsaw.CharacterSpawnController"),
+    }
+
+    local function call(obj, method, ...)
+        if not obj then return nil end
+        local ok, result = pcall(obj.call, obj, method, ...)
+        if ok then return result end
+        return nil
+    end
+
+    local function has_method(obj, name)
+        if not obj then return false end
+        local td = nil
+        pcall(function() td = obj:get_type_definition() end)
+        if not td then return false end
+        local key = tostring(td:get_full_name()) .. "::" .. name
+        local cached = r4.method_cache[key]
+        if cached == nil then
+            local found = false
+            pcall(function() found = td:get_method(name) ~= nil end)
+            r4.method_cache[key] = found
+            cached = found
+        end
+        return cached
+    end
+
+    local function try_call(obj, name, ...)
+        if not has_method(obj, name) then return nil end
+        return call(obj, name, ...)
+    end
+
+    local function array_items(arr)
+        if arr == nil then return {} end
+        if type(arr) == "table" then return arr end
+        local ok, elems = pcall(function() return arr:get_elements() end)
+        if ok and type(elems) == "table" then return elems end
+        local out = {}
+        local count = call(arr, "get_Count")
+        if count then
+            for i = 0, count - 1 do
+                local item = call(arr, "get_Item", i)
+                if item then out[#out + 1] = item end
+            end
+        end
+        return out
+    end
+
+    local function enum_name(type_name, value)
+        if value == nil then return nil end
+        local map = r4.enum_cache[type_name]
+        if not map then
+            map = {}
+            pcall(function()
+                local td = sdk.find_type_definition(type_name)
+                if not td then return end
+                for _, field in ipairs(td:get_fields()) do
+                    if field:is_static() then
+                        local ok, v = pcall(field.get_data, field, nil)
+                        if ok and v ~= nil then map[tostring(v)] = field:get_name() end
+                    end
+                end
+            end)
+            r4.enum_cache[type_name] = map
+        end
+        return map[tostring(value)]
+    end
+
+    local function guid_text(value)
+        if value == nil then return nil end
+        local ok, text = pcall(function() return value:call("ToString()") end)
+        if ok and text then return tostring(text) end
+        return nil
+    end
+
+    local function to_xyz(v)
+        if not v then return nil end
+        return { x = v.x, y = v.y, z = v.z }
+    end
+
+    local function context_position(ctx)
+        local go = call(ctx, "get_BodyGameObject")
+        local xf = go and call(go, "get_Transform")
+        return go, xf, to_xyz(xf and call(xf, "get_Position"))
+    end
+
+    local function context_hp(ctx)
+        local hp = try_call(ctx, "get_HitPoint")
+        if not hp then return nil, nil end
+        local current = try_call(hp, "get_CurrentHitPoint")
+        local maximum = try_call(hp, "get_DefaultHitPoint") or try_call(hp, "get_MaxHitPoint")
+        return tonumber(current), tonumber(maximum)
+    end
+
+    local function context_kind(ctx, go)
+        local kind = try_call(ctx, "get_KindID")
+        local name = kind ~= nil and enum_name("chainsaw.CharacterKindID", kind) or nil
+        if name then return name end
+        if go then return tostring(call(go, "get_Name") or "?") end
+        return kind ~= nil and ("Kind:" .. tostring(kind)) or "?"
+    end
+
+    local function player_stage(ctx)
+        return tonumber(call(ctx, "get_CurrentStageID"))
+    end
+
+    state.get_re4_player = function()
+        local manager = sdk.get_managed_singleton("chainsaw.CharacterManager")
+        local ctx = manager and call(manager, "getPlayerContextRef")
+        if not ctx then return nil, nil, nil end
+        local go = call(ctx, "get_BodyGameObject")
+        local xf = go and call(go, "get_Transform")
+        return go, xf, ctx
+    end
+
+    state.re4_refresh_player_status = function()
+        local go, xf, ctx = state.get_re4_player()
+        local status = {
+            player_name = "-", hp = nil, max_hp = nil, position = nil,
+            area_text = "-", chapter_name = "-", layer_text = "",
+        }
+        if ctx then
+            status.player_name = context_kind(ctx, go)
+            status.hp, status.max_hp = context_hp(ctx)
+            local stage = player_stage(ctx)
+            if stage then
+                status.chapter_name = tostring(stage)
+                status.area_text = enum_name("chainsaw.StageID", stage) or "-"
+            end
+        end
+        if xf then
+            status.position = to_xyz(call(xf, "get_Position"))
+            local euler = call(xf, "get_EulerAngle")
+            if euler then
+                status.rotation_text = string.format("%.1f, %.1f, %.1f",
+                    math.deg(euler.x or 0), math.deg(euler.y or 0), math.deg(euler.z or 0))
+            end
+        end
+        state.player_status = status
+    end
+
+    state.re4_on_flag_set = function(guid, value)
+        r4.flag_seq = r4.flag_seq + 1
+        local history = r4.flag_history
+        history[#history + 1] = { guid = guid, value = value, at = os.clock(), seq = r4.flag_seq }
+        if #history > FLAG_HISTORY_LIMIT then
+            table.remove(history, 1)
+        end
+        state.levelflow_force_refresh = true
+        if cfg.evlog_flow then
+            pcall(state.evlog.write, "FLOW", "flag_set",
+                "guid=" .. guid .. " value=" .. tostring(value))
+        end
+    end
+
+    local function install_flag_hook()
+        if r4.flag_hook_installed then return end
+        local td = sdk.find_type_definition("chainsaw.ScenarioFlagManager")
+        local method = td and td:get_method("requestSetFlag(System.Guid, System.Boolean)")
+        if not method then return end
+        r4.flag_hook_installed = true
+        sdk.hook(method, function(args)
+            local guid = nil
+            pcall(function() guid = tostring(sdk.call_native_func(args[3], r4.guid_td, "ToString()")) end)
+            if not guid then
+                return sdk.PreHookResult.CALL_ORIGINAL
+            end
+            local value = nil
+            pcall(function() value = (sdk.to_int64(args[4]) & 1) == 1 end)
+            pcall(state.re4_on_flag_set, guid, value)
+            if cfg.re4_block_flag_c2e15c16 and guid == BLOCKED_FLAG then
+                return sdk.PreHookResult.SKIP_ORIGINAL
+            end
+            return sdk.PreHookResult.CALL_ORIGINAL
+        end, function(retval)
+            return retval
+        end, true)
+        state.evlog.hooks_installed["chainsaw.ScenarioFlagManager.requestSetFlag"] = true
+        log_info("RE4R: hooked chainsaw.ScenarioFlagManager.requestSetFlag")
+    end
+
+    state.re4_refresh_flag_history = function()
+        local items = {}
+        local history = r4.flag_history
+        for i = #history, math.max(1, #history - FLAG_OVERLAY_ROWS + 1), -1 do
+            local flag = history[i]
+            items[#items + 1] = {
+                name = flag.guid,
+                state_text = flag.value == nil and "?" or (flag.value and "on" or "off"),
+                changed_at = flag.at,
+            }
+        end
+        state.levelflows = items
+        state.levelflow_last_scan = os.clock()
+    end
+
+    local function spawn_param_rts()
+        if r4.spawn_rts then return r4.spawn_rts end
+        local list = {}
+        for _, name in ipairs(SPAWN_PARAM_TYPES) do
+            local rt = sdk.typeof(name)
+            if rt then list[#list + 1] = { name = name, rt = rt } end
+        end
+        r4.spawn_rts = list
+        return list
+    end
+
+    local function spawn_controller_info(go)
+        local info = { guid = "", condition = "" }
+        local xf = call(go, "get_Transform")
+        local parent = xf and call(xf, "get_Parent")
+        local parent_go = parent and call(parent, "get_GameObject")
+        local controller = parent_go and get_component(parent_go, r4.spawn_controller_rt)
+        if not controller then return info, false end
+        info.guid = guid_text(call(controller, "get_GUID")) or ""
+        pcall(function()
+            local flags = controller:call("get_SpawnCondition"):call("get_CheckFlags")
+            if flags and #flags > 0 then
+                info.condition = tostring(flags[0]:call("get_CheckFlag"):call("ToString()"))
+            end
+        end)
+        return info, true
+    end
+
+    local function scan_spawn_points()
+        local scene = get_scene()
+        local points = {}
+        if not scene then
+            r4.spawn_points = points
+            return
+        end
+        local seen = {}
+        for _, entry in ipairs(spawn_param_rts()) do
+            local comps = nil
+            pcall(function() comps = scene:call("findComponents(System.Type)", entry.rt) end)
+            for _, comp in ipairs(array_items(comps)) do
+                pcall(function()
+                    local address = comp:get_address()
+                    if seen[address] then return end
+                    seen[address] = true
+                    local go = comp:call("get_GameObject")
+                    local xf = go and go:call("get_Transform")
+                    local position = to_xyz(xf and xf:call("get_Position"))
+                    if not position then return end
+                    local controller, has_controller = spawn_controller_info(go)
+                    points[#points + 1] = {
+                        game_object = go,
+                        name = tostring(go:call("get_Name") or "?"),
+                        kind = entry.name:sub(10),
+                        position = position,
+                        stage = tonumber(comp:get_field("_StageID")),
+                        controller_guid = controller.guid,
+                        condition = controller.condition,
+                        has_controller = has_controller,
+                    }
+                end)
+            end
+        end
+        r4.spawn_points = points
+    end
+
+    local function resolve_enemy_source(manager)
+        if r4.enemy_source_probed then return r4.enemy_source end
+        r4.enemy_source_probed = true
+        for _, source in ipairs(ENEMY_LIST_SOURCES) do
+            local value = nil
+            if source.kind == "call" then
+                value = try_call(manager, source.name)
+            else
+                pcall(function() value = manager:get_field(source.name) end)
+            end
+            if value ~= nil then
+                r4.enemy_source = source
+                log_info("RE4R: live enemies from CharacterManager." .. source.name)
+                return source
+            end
+        end
+        log_warn("RE4R: no live enemy list found on chainsaw.CharacterManager")
+        return nil
+    end
+
+    local function live_enemy_contexts()
+        local manager = sdk.get_managed_singleton("chainsaw.CharacterManager")
+        if not manager then return {} end
+        local source = resolve_enemy_source(manager)
+        if not source then return {} end
+        local list = nil
+        if source.kind == "call" then
+            list = call(manager, source.name)
+        else
+            pcall(function() list = manager:get_field(source.name) end)
+        end
+        return array_items(list)
+    end
+
+    local function enemy_entry(base)
+        base.spawn_param_guid = base.guid
+        base.raw_kind = base.spawn_name
+        base.spawn_position = base.position
+        base.pool_name = nil
+        base.recently_despawned = false
+        base.is_dying = false
+        base.is_attacking = false
+        base.is_damaged = false
+        base.is_moving_run = false
+        base.is_moving_walk = false
+        base.is_idle = false
+        base.initial_spawn_permitted = false
+        base.has_permitted_spawn = false
+        base.has_rejected_resume = false
+        base.has_completed_spawn = base.active
+        base.dead_count = 0
+        base.fall_dead_count = 0
+        base.requested_spawn = false
+        base.waiting_cutscene_reset = false
+        base.chapter_init_requested = false
+        base.invalidate_after_suspend = false
+        base.requested_dead_body_suspend = false
+        base.requested_dead_body_resume = false
+        return base
+    end
+
+    state.re4_refresh_enemy_spawn_overlay = function()
+        local now = os.clock()
+        if (now - r4.spawn_last_scan) >= SPAWN_SCAN_INTERVAL then
+            r4.spawn_last_scan = now
+            scan_spawn_points()
+        end
+        local observer = get_observer_position()
+        local items = {}
+        local live_count = 0
+        for _, ctx in ipairs(live_enemy_contexts()) do
+            pcall(function()
+                local go, _, position = context_position(ctx)
+                if not go or not position then return end
+                local hp, max_hp = context_hp(ctx)
+                local is_dead = hp ~= nil and hp <= 0
+                if not is_dead then live_count = live_count + 1 end
+                local label = context_kind(ctx, go)
+                items[#items + 1] = enemy_entry({
+                    guid = extract_guid(go),
+                    spawn_name = tostring(go:call("get_Name") or "?"),
+                    enemy_label = label,
+                    position = position,
+                    distance = distance(position, observer) or 0,
+                    hp = hp, max_hp = max_hp,
+                    active = not is_dead, is_dead = is_dead,
+                })
+            end)
+        end
+        for _, point in ipairs(r4.spawn_points) do
+            items[#items + 1] = enemy_entry({
+                guid = point.controller_guid ~= "" and point.controller_guid or extract_guid(point.game_object),
+                spawn_name = point.name,
+                enemy_label = point.kind,
+                position = point.position,
+                distance = distance(point.position, observer) or 0,
+                hp = nil, max_hp = nil,
+                active = false, is_dead = false,
+            })
+        end
+        table.sort(items, function(a, b)
+            if a.active ~= b.active then return a.active end
+            if a.distance == b.distance then return tostring(a.spawn_name) < tostring(b.spawn_name) end
+            return a.distance < b.distance
+        end)
+        state.enemy_spawn_entries = items
+        state.enemy_spawn_standalone = {}
+        state.enemy_spawn_metrics = {
+            total_spawns = #items, active_spawns = live_count,
+            inactive_spawns = #items - live_count, recent_despawns = 0,
+            rejected_resume = 0, requested = 0, completed = live_count,
+            permitted = 0, waiting_cutscene = 0,
+            pool = { total = 0, used = 0, spare = 0, reserved = 0, orphaned = 0 },
+        }
+        state.enemy_spawn_last_scan = now
+    end
+
+    local function csv_cell(fmt, value)
+        if value == nil or value == "" then return "" end
+        if fmt ~= "%s" then
+            local number = tonumber(value)
+            if number == nil then return "" end
+            if fmt == "%d" then number = math.floor(number + 0.5) end
+            return string.format(fmt, number)
+        end
+        return string.format(fmt, tostring(value))
+    end
+
+    local function csv_text(entries, columns)
+        local lines = {}
+        for _, entry in ipairs(entries) do
+            local cells = {}
+            for _, column in ipairs(columns) do
+                local key = column[1]:sub(1, 1):lower() .. column[1]:sub(2)
+                cells[#cells + 1] = csv_cell(column[2], entry[key])
+            end
+            lines[#lines + 1] = table.concat(cells, ",")
+        end
+        return table.concat(lines, "\n") .. (#lines > 0 and "\n" or "")
+    end
+
+    local function load_list(path, key)
+        local file = nil
+        pcall(function()
+            local text = fs.read(path)
+            if text and text:find("%S") then file = json.load_string(text) end
+        end)
+        if type(file) ~= "table" then file = {} end
+        if type(file[key]) ~= "table" then file[key] = {} end
+        return file
+    end
+
+    local function append_record(json_path, csv_path, key, columns, record)
+        local file = load_list(json_path, key)
+        table.insert(file[key], record)
+        json.dump_file(json_path, file)
+        fs.write(csv_path, csv_text(file[key], columns))
+        r4.markers_loaded_at = -MARKER_RELOAD_INTERVAL
+        return #file[key]
+    end
+
+    local function capture_base(round_position)
+        local _, xf, ctx = state.get_re4_player()
+        if not xf or not ctx then return nil end
+        local position = call(xf, "get_Position")
+        local euler = call(xf, "get_EulerAngle")
+        if not position or not euler then return nil end
+        return {
+            campaign = "Leon",
+            guid = "",
+            chapter = -1,
+            stage = player_stage(ctx) or -1,
+            x = round_position(position.x),
+            y = round_position(position.y),
+            z = round_position(position.z),
+            pitch = 0,
+            yaw = math.floor(math.deg(euler.y) + 0.5),
+            roll = 0,
+        }
+    end
+
+    local function round_metre(v) return math.floor(v + 0.5) end
+    local function round_centimetre(v) return math.floor(v * 100 + 0.5) / 100 end
+
+    state.re4_capture_enemy = function(small)
+        local enemy = capture_base(round_metre)
+        if not enemy then
+            show_status_message("RE4R capture failed: no player")
+            return
+        end
+        enemy.description = "[EXTRA]"
+        if small then enemy.include = "small" end
+        local count = append_record(PATHS.enemies_json, PATHS.enemies_csv, "enemies", ENEMY_CSV_COLUMNS, enemy)
+        show_status_message(string.format("Captured %senemy #%d at %d, %d, %d",
+            small and "small " or "", count, enemy.x, enemy.y, enemy.z))
+    end
+
+    state.re4_capture_gimmick = function()
+        local gimmick = capture_base(round_centimetre)
+        if not gimmick then
+            show_status_message("RE4R capture failed: no player")
+            return
+        end
+        local count = append_record(PATHS.gimmicks_json, PATHS.gimmicks_csv, "gimmicks", GIMMICK_CSV_COLUMNS, gimmick)
+        show_status_message(string.format("Captured gimmick #%d at %.2f, %.2f, %.2f",
+            count, gimmick.x, gimmick.y, gimmick.z))
+    end
+
+    state.re4_gimmick_csv_line = function(position, pitch, yaw, roll)
+        local _, _, ctx = state.get_re4_player()
+        local gimmick = {
+            campaign = "Leon", chapter = -1, guid = "",
+            stage = ctx and player_stage(ctx) or -1,
+            x = position.x, y = position.y, z = position.z,
+            pitch = pitch, yaw = yaw, roll = roll,
+        }
+        return (csv_text({ gimmick }, GIMMICK_CSV_COLUMNS):match("([^\n]*)"))
+    end
+
+    local function reload_markers()
+        if (os.clock() - r4.markers_loaded_at) < MARKER_RELOAD_INTERVAL then return end
+        r4.markers_loaded_at = os.clock()
+        r4.markers.enemies = load_list(PATHS.enemies_json, "enemies").enemies
+        r4.markers.gimmicks = load_list(PATHS.gimmicks_json, "gimmicks").gimmicks
+    end
+
+    local function draw_markers(player_position)
+        reload_markers()
+        local function marker(entity, color, radius, height)
+            if not entity.x or not entity.y or not entity.z then return end
+            local position = Vector3f.new(entity.x, entity.y, entity.z)
+            if (position - player_position):length() < MARKER_RANGE then
+                draw.capsule(position, position + Vector3f.new(0, height, 0), radius, color, 0xFFFFFFFF)
+            end
+        end
+        for _, enemy in ipairs(r4.markers.enemies) do
+            if enemy.include == "small" or enemy.small then
+                marker(enemy, 0xFF00CCCC, 0.025, 1)
+            else
+                marker(enemy, 0xFF00FFFF, 0.050, 2)
+            end
+        end
+        for _, gimmick in ipairs(r4.markers.gimmicks) do
+            marker(gimmick, 0xFFFF00FF, 0.1, 0.25)
+        end
+    end
+
+    local function draw_spawn_controllers(player_position)
+        for _, point in ipairs(r4.spawn_points) do
+            if point.has_controller then
+                local position = Vector3f.new(point.position.x, point.position.y, point.position.z)
+                local range = (player_position - position):length()
+                if range < SPAWN_CONTROLLER_RANGE then
+                    local top = position + Vector3f.new(0, 2, 0)
+                    draw.capsule(position, top, 0.05, 0xFFFFFFFF, 0xFF0000FF)
+                    if range < SPAWN_CONTROLLER_TEXT_RANGE then
+                        draw.world_text(point.name .. "\nController: " .. point.controller_guid
+                            .. "\nCondition:\n  " .. point.condition,
+                            top + Vector3f.new(0, 0.5, 0), 0xFFFFFFFF)
+                    end
+                end
+            end
+        end
+    end
+
+    local function key_edge(vk)
+        local down = false
+        pcall(function() down = reframework:is_key_down(vk) end)
+        local was = r4.keys_down[vk]
+        r4.keys_down[vk] = down
+        return down and not was and not state.text_input_busy()
+    end
+
+    local function process_capture_hotkeys()
+        if not cfg.re4_capture_hotkeys then return end
+        if key_edge(cfg.re4_capture_enemy_key) then
+            state.re4_capture_enemy(false)
+        elseif key_edge(cfg.re4_capture_small_enemy_key) then
+            state.re4_capture_enemy(true)
+        elseif key_edge(cfg.re4_capture_gimmick_key) then
+            state.re4_capture_gimmick()
+        end
+    end
+
+    state.re4_tick = function()
+        install_flag_hook()
+        local _, xf = state.get_re4_player()
+        if not xf then return end
+        pcall(process_capture_hotkeys)
+        if not draw then return end
+        local player_position = call(xf, "get_Position")
+        if not player_position then return end
+        if cfg.re4_show_markers then pcall(draw_markers, player_position) end
+        if cfg.re4_show_spawn_controllers then
+            if (os.clock() - r4.spawn_last_scan) >= SPAWN_SCAN_INTERVAL then
+                r4.spawn_last_scan = os.clock()
+                scan_spawn_points()
+            end
+            pcall(draw_spawn_controllers, player_position)
+        end
+    end
+
+    local function key_label(vk)
+        if vk and vk >= 0x30 and vk <= 0x5A then return string.char(vk) end
+        return string.format("0x%02X", vk or 0)
+    end
+
+    local function checkbox(label, key, on_change)
+        local changed, value = imgui.checkbox(label, cfg[key])
+        if changed then
+            cfg[key] = value
+            cfg_save()
+            if on_change then on_change(value) end
+        end
+    end
+
+    state.dev_tab_re4 = function()
+        local _, xf, ctx = state.get_re4_player()
+        imgui.text_colored("-- PLAYER --", 0xFF66DDFF)
+        if xf and ctx then
+            local position = call(xf, "get_Position")
+            local euler = call(xf, "get_EulerAngle")
+            imgui.text(string.format("Stage: %s", tostring(player_stage(ctx) or "?")))
+            if position then
+                imgui.text(string.format("Pos: %.2f, %.2f, %.2f", position.x, position.y, position.z))
+            end
+            if euler then
+                imgui.text(string.format("Euler: %.1f, %.1f, %.1f",
+                    math.deg(euler.x), math.deg(euler.y), math.deg(euler.z)))
+            end
+        else
+            imgui.text_colored("No player (chainsaw.CharacterManager:getPlayerContextRef returned nothing).", 0xFFAAAAAA)
+        end
+
+        imgui.separator()
+        imgui.text_colored("-- PLACEMENT CAPTURE --", 0xFF66DDFF)
+        checkbox("Capture hotkeys##re4_capture_hotkeys", "re4_capture_hotkeys")
+        imgui.text_colored(string.format("%s enemy, %s small enemy, %s gimmick. Writes reframework/data/%s and %s.",
+            key_label(cfg.re4_capture_enemy_key), key_label(cfg.re4_capture_small_enemy_key),
+            key_label(cfg.re4_capture_gimmick_key), PATHS.enemies_csv, PATHS.gimmicks_csv), 0xFFAAAAAA)
+        if imgui.button("Add enemy here##re4_add_enemy") then state.re4_capture_enemy(false) end
+        imgui.same_line()
+        if imgui.button("Add small enemy here##re4_add_small") then state.re4_capture_enemy(true) end
+        imgui.same_line()
+        if imgui.button("Add gimmick here##re4_add_gimmick") then state.re4_capture_gimmick() end
+        reload_markers()
+        imgui.text(string.format("Captured: %d enemies, %d gimmicks", #r4.markers.enemies, #r4.markers.gimmicks))
+
+        imgui.separator()
+        imgui.text_colored("-- WORLD MARKERS --", 0xFF66DDFF)
+        checkbox("Show captured markers##re4_markers", "re4_show_markers")
+        checkbox("Show spawn controllers##re4_spawn_ctrl", "re4_show_spawn_controllers")
+        imgui.text(string.format("Spawn points in scene: %d", #r4.spawn_points))
+        imgui.text(string.format("Live enemy source: %s",
+            r4.enemy_source and ("CharacterManager." .. r4.enemy_source.name)
+            or (r4.enemy_source_probed and "none found" or "not probed yet")))
+
+        imgui.separator()
+        imgui.text_colored("-- FLAGS --", 0xFF66DDFF)
+        imgui.text(r4.flag_hook_installed and "Hooked chainsaw.ScenarioFlagManager.requestSetFlag"
+            or "Flag hook not installed yet")
+        checkbox("Block flag " .. BLOCKED_FLAG .. "##re4_block_flag", "re4_block_flag_c2e15c16")
+        if imgui.button("Clear flag history##re4_clear_flags") then
+            r4.flag_history = {}
+            state.levelflow_force_refresh = true
+        end
+        local history = r4.flag_history
+        for i = #history, math.max(1, #history - 29), -1 do
+            local flag = history[i]
+            if imgui.button("Copy##re4_flag_" .. flag.seq) then
+                copy_to_clipboard(flag.guid)
+            end
+            imgui.same_line()
+            imgui.text(string.format("#%d  %s  %s", flag.seq, flag.guid,
+                flag.value == nil and "?" or (flag.value and "on" or "off")))
+        end
+    end
+
+    install_flag_hook()
+end)()
+end
+
+if IS_RE4 or IS_RE8 then
+(function()
+    local BOOT_TIMEOUT = 120
+    local RE4_LOGO_OBJECTS = { "LogoMovieResource", "LogoMovieResource4K" }
+    local RE4_BOOT_GUI = "GuiControl_ui0900"
+    local RE4_STEP_VALID = 2
+    local RE4_STEP_LOGO = 3
+    local RE4_STEP_END = 4
+    local slides_rt = sdk.typeof("chainsaw.WakeUpSlidesControlBehavior")
+    local movie_rt = sdk.typeof("via.movie.Movie")
+    local movie_app_rt = sdk.typeof("app.MovieApp")
+    local boot = { done = false, seen_boot_gui = false, seen_flow = false, last_seek = {}, skips = 0 }
+
+    local function finish(status)
+        boot.done = true
+        state.boot_skip_status = status
+        log_info("Boot logo skip: " .. status)
+    end
+
+    local function find_object(scene, name)
+        local go = nil
+        pcall(function() go = scene:call("findGameObject(System.String)", name) end)
+        return go
+    end
+
+    local function seek_movie_to_end(go)
+        local movie = get_component(go, movie_rt)
+        if not movie then return end
+        local address = movie:get_address()
+        if (os.clock() - (boot.last_seek[address] or -1)) < 0.25 then return end
+        local duration = nil
+        pcall(function() duration = movie:call("get_DurationTime") end)
+        if not duration or duration == 0 then return end
+        boot.last_seek[address] = os.clock()
+        if pcall(movie.call, movie, "seek(System.UInt64)", duration) or pcall(movie.call, movie, "seek", duration) then
+            boot.skips = boot.skips + 1
+            state.boot_skip_status = string.format("skipping (%d seeks)", boot.skips)
+        end
+    end
+
+    local function re4_slides_skip(slides, step)
+        if (os.clock() - (boot.last_slide_skip or -1)) < 0.25 then return end
+        boot.last_slide_skip = os.clock()
+        if step == RE4_STEP_VALID then
+            pcall(slides.call, slides, "skipWakeUpSlide")
+        elseif step == RE4_STEP_LOGO then
+            pcall(slides.call, slides, "skipLogoMovie")
+        else
+            return
+        end
+        boot.skips = boot.skips + 1
+        state.boot_skip_status = string.format("skipping (%d skips)", boot.skips)
+    end
+
+    local function re4_step(scene)
+        if state.get_re4_player() then
+            finish(boot.skips > 0 and "done" or "in game, nothing to skip")
+            return
+        end
+        local boot_gui = find_object(scene, RE4_BOOT_GUI)
+        if not boot_gui then
+            if boot.seen_boot_gui then
+                finish(boot.skips > 0 and "done" or "boot GUI closed")
+            end
+            return
+        end
+        boot.seen_boot_gui = true
+        local slides = get_component(boot_gui, slides_rt)
+        if not slides then
+            for _, name in ipairs(RE4_LOGO_OBJECTS) do
+                local go = find_object(scene, name)
+                if go then pcall(seek_movie_to_end, go) end
+            end
+            return
+        end
+        local step = tonumber(slides:call("get_CurrStep"))
+        if step ~= boot.last_step then
+            boot.last_step = step
+            log_info(string.format("Boot logo skip: RE4R wake-up step %s at %.2fs", tostring(step), os.clock()))
+        end
+        if step == RE4_STEP_END or slides:get_field("IsFinalized") == true then
+            finish(boot.skips > 0 and "done" or "slides already finished")
+            return
+        end
+        re4_slides_skip(slides, step)
+    end
+
+    local function re8_step(scene)
+        local flow = find_object(scene, "AppBootFlow")
+        if not flow then
+            if boot.seen_flow then finish("done") end
+            return
+        end
+        boot.seen_flow = true
+        local tree = get_component(flow, behavior_tree_rt)
+        local node = tree and tree:call("getCurrentNodeName(System.UInt32)", 0)
+        if node == "SetupStorageSystem" or node == "CheckDLC" then
+            finish("done")
+            return
+        end
+        if node ~= "Logo" then return end
+        local movie = find_object(scene, "Re_Logo_anim")
+        local movie_app = movie and get_component(movie, movie_app_rt)
+        if movie_app then movie_app:call("end") end
+        local info = ValueType.new(sdk.find_type_definition("via.behaviortree.SetNodeInfo"))
+        tree:call("setCurrentNode(System.String, System.UInt32, via.behaviortree.SetNodeInfo)", "SetupStorageSystem", 0, info)
+        finish("done")
+    end
+
+    state.boot_skip_status = "waiting for boot"
+    state.boot_skip_tick = function()
+        if boot.done then return end
+        if os.clock() > BOOT_TIMEOUT then
+            finish(boot.skips > 0 and "done" or "timed out")
+            return
+        end
+        local scene = get_scene()
+        if not scene then return end
+        if IS_RE4 then re4_step(scene) else re8_step(scene) end
+    end
+end)()
+end
+
 state.dev_tabs = {
     { id = "capture",   label = "Capture",   re8_only = true },
     { id = "overlays",  label = "Overlays",  re8_only = false },
@@ -11419,7 +12474,12 @@ state.dev_tabs = {
     { id = "positions", label = "Positions", re8_only = false },
     { id = "graphing",  label = "Graphing",  re8_only = true },
     { id = "events",    label = "Events",    re8_only = false },
+    { id = "re4",       label = "RE4R",      re4_only = true },
 }
+
+state.dev_tab_hidden = function(tab)
+    return (tab.re8_only and not IS_RE8) or (tab.re4_only and not IS_RE4)
+end
 
 state.dev_tab_button = function(tab)
     local active = (cfg.dev_active_tab == tab.id)
@@ -11455,6 +12515,10 @@ state.dev_tab_overlays = function()
             imgui.text_colored(
                 "RE8 object browser using app.ItemGetConfigure, app.InteractDoor/app.Interact*, and via.render.Mesh.",
                 0xFFAAAAAA)
+        elseif IS_RE4 then
+            imgui.text_colored(
+                "RE4R object browser using chainsaw.DropItem, chainsaw.GimmickCore/Gm*, enemy spawn params and spawn controllers.",
+                0xFFAAAAAA)
         else
             imgui.text_colored(
                 "RE9 object browser using app.ItemCore, app.GimmickCore, app.ItemSpawner, and via.render.Mesh.",
@@ -11478,6 +12542,8 @@ state.dev_tab_overlays = function()
                 0xFFAAAAAA)
         elseif IS_ONIMUSHA then
             imgui.text_colored("Top-left HUD: Player, HP, Area, Stage, Position.", 0xFFAAAAAA)
+        elseif IS_RE4 then
+            imgui.text_colored("Top-left HUD: Player, HP, Area (StageID name), Stage, Position, Euler.", 0xFFAAAAAA)
         else
             imgui.text_colored("RE8/Onimusha only - HP/Area/Chapter chains here have no RE9 equivalent in this file.",
                 0xFFAAAAAA)
@@ -11520,6 +12586,10 @@ state.dev_tab_overlays = function()
             imgui.text_colored(
                 "RE7: app.GameFlowFsmManager current main GameFlow (id + name), battle/event state, and the last few flow transitions.",
                 0xFFAAAAAA)
+        elseif IS_RE4 then
+            imgui.text_colored(
+                "RE4R: newest flags set through chainsaw.ScenarioFlagManager.requestSetFlag. Full history is on the RE4R tab.",
+                0xFFAAAAAA)
         else
             imgui.text_colored(
                 "Shows active scene levelflows and their current state IDs. Green rows changed within the last minute.",
@@ -11527,20 +12597,22 @@ state.dev_tab_overlays = function()
         end
     end
 
-    local spawn_zone_changed, spawn_zone_value = imgui.checkbox("Show enemy spawn set overlay",
-        cfg.show_enemy_spawn_zone_overlay)
-    if spawn_zone_changed then
-        cfg.show_enemy_spawn_zone_overlay = spawn_zone_value
-        state.levelflow_force_refresh = true
-        cfg_save()
-    end
-    if cfg.show_enemy_spawn_zone_overlay then
-        if IS_RE8 then
-            imgui.text_colored(
-                "Shows active *EnemySet*/*AnimalSet* encounter-zone folders (armed spawn zones), split out from Flow State.",
-                0xFFAAAAAA)
-        else
-            imgui.text_colored("Not applicable on RE9 - no folder-based zone concept here.", 0xFFAAAAAA)
+    if not IS_RE4 then
+        local spawn_zone_changed, spawn_zone_value = imgui.checkbox("Show enemy spawn set overlay",
+            cfg.show_enemy_spawn_zone_overlay)
+        if spawn_zone_changed then
+            cfg.show_enemy_spawn_zone_overlay = spawn_zone_value
+            state.levelflow_force_refresh = true
+            cfg_save()
+        end
+        if cfg.show_enemy_spawn_zone_overlay then
+            if IS_RE8 then
+                imgui.text_colored(
+                    "Shows active *EnemySet*/*AnimalSet* encounter-zone folders (armed spawn zones), split out from Flow State.",
+                    0xFFAAAAAA)
+            else
+                imgui.text_colored("Not applicable on RE9 - no folder-based zone concept here.", 0xFFAAAAAA)
+            end
         end
     end
 
@@ -11565,14 +12637,17 @@ state.dev_tab_overlays = function()
 
     imgui.separator()
     imgui.text_colored("-- WORLD MARKERS --", 0xFF66DDFF)
-    local spawn_points_changed, spawn_points_value = imgui.checkbox("Show enemy spawn points (world map)",
-        cfg.show_enemy_spawn_points)
+    local spawn_points_changed, spawn_points_value = false, cfg.show_enemy_spawn_points
+    if not IS_RE4 then
+        spawn_points_changed, spawn_points_value = imgui.checkbox("Show enemy spawn points (world map)",
+            cfg.show_enemy_spawn_points)
+    end
     if spawn_points_changed then
         cfg.show_enemy_spawn_points = spawn_points_value
         state.force_refresh = true
         cfg_save()
     end
-    if cfg.show_enemy_spawn_points then
+    if cfg.show_enemy_spawn_points and not IS_RE4 then
         if IS_RE8 then
             imgui.text_colored(
                 "Draws every em####_SpawnInfo point (spawn pool gameobject) as a cylinder - green if a matching enemy is currently active there, blue if empty. Requires \"Show object explorer\" to stay enabled.",
@@ -11623,14 +12698,14 @@ state.dev_draw_main_window = function()
     end
 
     for _, tab in ipairs(state.dev_tabs) do
-        if tab.id == cfg.dev_active_tab and tab.re8_only and not IS_RE8 then
+        if tab.id == cfg.dev_active_tab and state.dev_tab_hidden(tab) then
             cfg.dev_active_tab = "overlays"
         end
     end
 
     local first = true
     for _, tab in ipairs(state.dev_tabs) do
-        if (not tab.re8_only) or IS_RE8 then
+        if not state.dev_tab_hidden(tab) then
             if not first then
                 imgui.same_line()
             end
@@ -11653,6 +12728,8 @@ state.dev_draw_main_window = function()
         pcall(state.dev_tab_graphing)
     elseif active == "events" then
         pcall(state.dev_tab_events)
+    elseif active == "re4" then
+        pcall(state.dev_tab_re4)
     else
         pcall(state.dev_tab_overlays)
     end
@@ -11673,6 +12750,16 @@ re.on_draw_ui(function()
         end
         imgui.text_colored("Everything lives in that one window now - Capture, Overlays, Objects, Enemies.",
             0xFFAAAAAA)
+        if state.boot_skip_tick then
+            local skip_changed, skip_value = imgui.checkbox("Skip boot logos", cfg.skip_boot_logos)
+            if skip_changed then
+                cfg.skip_boot_logos = skip_value
+                cfg_save()
+            end
+            if state.boot_skip_status then
+                imgui.text_colored("Boot logos: " .. state.boot_skip_status, 0xFFAAAAAA)
+            end
+        end
     end
 
     pcall(state.dev_draw_main_window)

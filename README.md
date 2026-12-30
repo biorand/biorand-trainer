@@ -10,6 +10,7 @@ REFramework Lua trainer and dev tools for BioRand randomizers.
 ## Supported games
 
 - Resident Evil 3
+- Resident Evil 4 (RE4R)
 - Resident Evil 7
 - Resident Evil Village (RE8)
 - Resident Evil Requiem (RE9)
